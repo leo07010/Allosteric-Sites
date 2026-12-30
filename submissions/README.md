@@ -11,6 +11,7 @@ Develop, test, and benchmark your own classical, ML, deep learning, hybrid, or q
 | Submission | Paradigms & Solvers | Research Proposal & Stage-1C SSOT |
 | :--- | :--- | :--- |
 | **[coherent_damped_allostery/](coherent_damped_allostery/README.md)** | `4` zero-parameter Track B finalists (`cda_gw_rsasa_blind` [`H-CQ`, `5B_Early_FTQC`], `cda_cldiff_blind` [`H-CC`], `cda_hinge_clstat_blind` [`H-CC`], `cda_gw_rsasa_seeded` [`H-CQ`, `5B_Early_FTQC`]) with mirrored unit, `SE(3)`+permutation invariance, and `R3`-purity tests | [experiments/research/coherent_damped_allostery.md](../experiments/research/coherent_damped_allostery.md) (`Status: ACTIVE_PROPOSAL`) |
+| **[quantum_cavity_allostery/](quantum_cavity_allostery/README.md)** | `4` resolution-native (`R1`/`R2`/`R3`) Track B dynamic push-open solvers (`qca_qw_backbone` [`H-CQ`, `5A_Mid_NISQ`, zero-ML], `qca_qw_coupled` [`H-CQ`, `5A_Mid_NISQ`, zero-ML], `qca_qw_ai3_coupled` [`H-CDQ`, `Strict-L0`], `qca_static_ai3` [`H-CD`, ablation]) with mirrored unit, `SE(3)`+permutation invariance, and `R3`-purity tests | [experiments/research/quantum_cavity_allostery.md](../experiments/research/quantum_cavity_allostery.md) (`Status: ACTIVE_PROPOSAL`) |
 
 ---
 
