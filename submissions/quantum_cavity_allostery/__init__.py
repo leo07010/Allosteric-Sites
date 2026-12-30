@@ -3,6 +3,10 @@
 from __future__ import annotations
 
 from .solver import (
+    QuantumCavityAI1AI3CoupledSolver,
+    QuantumCavityAI1BackboneDeepSolver,
+    QuantumCavityAI1BackboneSolver,
+    QuantumCavityAI1CoupledSolver,
     QuantumCavityAI3CoupledSolver,
     QuantumCavityBackboneSolver,
     QuantumCavityCoupledSolver,
@@ -10,6 +14,10 @@ from .solver import (
 )
 
 __all__ = [
+    "QuantumCavityAI1AI3CoupledSolver",
+    "QuantumCavityAI1BackboneDeepSolver",
+    "QuantumCavityAI1BackboneSolver",
+    "QuantumCavityAI1CoupledSolver",
     "QuantumCavityAI3CoupledSolver",
     "QuantumCavityBackboneSolver",
     "QuantumCavityCoupledSolver",

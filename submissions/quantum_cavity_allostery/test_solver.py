@@ -25,6 +25,10 @@ _SPECS: tuple[tuple[str, str, str], ...] = (
     ("QuantumCavityCoupledSolver", "qca_qw_coupled", "H-CQ"),
     ("QuantumCavityAI3CoupledSolver", "qca_qw_ai3_coupled", "H-CDQ"),
     ("QuantumCavityStaticAI3Solver", "qca_static_ai3", "H-CD"),
+    ("QuantumCavityAI1BackboneSolver", "qca_ai1_qw_backbone", "H-CDQ"),
+    ("QuantumCavityAI1BackboneDeepSolver", "qca_ai1_p12_qw_backbone", "H-CDQ"),
+    ("QuantumCavityAI1CoupledSolver", "qca_ai1_qw_coupled", "H-CDQ"),
+    ("QuantumCavityAI1AI3CoupledSolver", "qca_ai1_ai3_coupled", "H-CDQ"),
 )
 
 

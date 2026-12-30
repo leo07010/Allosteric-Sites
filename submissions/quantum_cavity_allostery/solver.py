@@ -39,6 +39,7 @@ if not __package__:
     _sub_root = str(Path(__file__).resolve().parent.parent)
     if _sub_root not in sys.path:
         sys.path.insert(0, _sub_root)
+    from quantum_cavity_allostery.meta_qw import predict_ai1_meta_schedule
     from quantum_cavity_allostery.multires_gnn import (
         GVPAlloMultiResNet,
         compute_ca_only_local_vectors,
@@ -51,6 +52,7 @@ if not __package__:
         project_cavity_scores_sqrt_share,
     )
 else:
+    from .meta_qw import predict_ai1_meta_schedule
     from .multires_gnn import (
         GVPAlloMultiResNet,
         compute_ca_only_local_vectors,
@@ -483,7 +485,13 @@ def _fwht_complex(vec: np.ndarray) -> np.ndarray:
     return x
 
 
-def _evolve_hypercube_qw_exact(e_all: np.ndarray, k_bits: int, p_steps: int = 12) -> np.ndarray:
+def _evolve_hypercube_qw_exact(
+    e_all: np.ndarray,
+    k_bits: int,
+    p_steps: int = 12,
+    gammas: np.ndarray | None = None,
+    betas: np.ndarray | None = None,
+) -> np.ndarray:
     """Exact complex128 hypercube quantum walk returning state probabilities over 2^K configurations."""
     n_states = 1 << k_bits
     if torch is not None and torch.cuda.is_available():
@@ -495,9 +503,13 @@ def _evolve_hypercube_qw_exact(e_all: np.ndarray, k_bits: int, p_steps: int = 12
         for b in range(k_bits):
             hw = hw + ((idx_t >> b) & 1).to(torch.float64)
         eig_x = float(k_bits) - 2.0 * hw
-        s_grid = torch.linspace(0.5 / p_steps, 1.0 - 0.5 / p_steps, p_steps, device=dev, dtype=torch.float64)
-        gammas_t = 0.25 + 1.15 * s_grid
-        betas_t = 0.80 * (1.0 - 0.72 * s_grid)
+        if gammas is None or betas is None:
+            s_grid = torch.linspace(0.5 / p_steps, 1.0 - 0.5 / p_steps, p_steps, device=dev, dtype=torch.float64)
+            gammas_t = 0.25 + 1.15 * s_grid
+            betas_t = 0.80 * (1.0 - 0.72 * s_grid)
+        else:
+            gammas_t = torch.tensor(gammas, device=dev, dtype=torch.float64)
+            betas_t = torch.tensor(betas, device=dev, dtype=torch.float64)
         psi = torch.full((n_states,), 1.0 / math.sqrt(float(n_states)), device=dev, dtype=torch.complex128)
         inv_sqrt_n = 1.0 / math.sqrt(float(n_states))
 
@@ -510,7 +522,7 @@ def _evolve_hypercube_qw_exact(e_all: np.ndarray, k_bits: int, p_steps: int = 12
                 h <<= 1
             return x * inv_sqrt_n
 
-        for step in range(p_steps):
+        for step in range(len(gammas_t)):
             psi = psi * torch.exp((-1j * gammas_t[step]) * e_std)
             psi = _fwht_gpu(psi)
             psi = psi * torch.exp((1j * betas_t[step]) * eig_x)
@@ -527,9 +539,13 @@ def _evolve_hypercube_qw_exact(e_all: np.ndarray, k_bits: int, p_steps: int = 12
         hw += ((idx >> b) & 1).astype(np.float64)
     eig_x = float(k_bits) - 2.0 * hw
 
-    s_grid = np.linspace(0.5 / p_steps, 1.0 - 0.5 / p_steps, p_steps)
-    gammas_arr = 0.25 + 1.15 * s_grid
-    betas_arr = 0.80 * (1.0 - 0.72 * s_grid)
+    if gammas is None or betas is None:
+        s_grid = np.linspace(0.5 / p_steps, 1.0 - 0.5 / p_steps, p_steps)
+        gammas_arr = 0.25 + 1.15 * s_grid
+        betas_arr = 0.80 * (1.0 - 0.72 * s_grid)
+    else:
+        gammas_arr = np.asarray(gammas, dtype=np.float64)
+        betas_arr = np.asarray(betas, dtype=np.float64)
 
     psi = np.full(n_states, 1.0 / math.sqrt(float(n_states)), dtype=np.complex128)
     for g, b in zip(gammas_arr, betas_arr, strict=True):
@@ -604,6 +620,8 @@ def _run_dynamic_push_and_rescan(
     center_idx: int,
     *,
     quantum_mode: str,
+    use_ai1: bool = False,
+    p_steps: int = 12,
     push_amp_A: float = 1.65,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, float]:
     """Push open a candidate cavity via hypercube QW + covalent relaxation, then re-scan Delta A."""
@@ -692,7 +710,11 @@ def _run_dynamic_push_and_rescan(
                 if dab < 6.8:
                     e_coup += 0.30 * b_rot[:, a] * b_rot[:, b_i]
         e_tot = e_mode + e_coup + 0.10 * np.sum(b_rot, axis=1)
-        probs = _evolve_hypercube_qw_exact(e_tot, k_tot, p_steps=12)
+        if use_ai1:
+            g_pred, b_pred = predict_ai1_meta_schedule(e_tot, k_tot, p_steps=p_steps)
+            probs = _evolve_hypercube_qw_exact(e_tot, k_tot, p_steps=p_steps, gammas=g_pred, betas=b_pred)
+        else:
+            probs = _evolve_hypercube_qw_exact(e_tot, k_tot, p_steps=p_steps)
         p_rot = probs @ b_rot
     else:
         k_tot = k_mode
@@ -700,7 +722,11 @@ def _run_dynamic_push_and_rescan(
         idx_s = np.arange(n_states, dtype=np.int64)
         s_mode = np.stack([np.where(((idx_s >> b) & 1) == 1, 1.0, -1.0) for b in range(k_mode)], axis=1)
         e_tot = -(s_mode @ m_out) + 0.35 * np.einsum("sk,kl,sl->s", s_mode, g_flank, s_mode)
-        probs = _evolve_hypercube_qw_exact(e_tot, k_tot, p_steps=12)
+        if use_ai1:
+            g_pred, b_pred = predict_ai1_meta_schedule(e_tot, k_tot, p_steps=p_steps, g_flank=g_flank)
+            probs = _evolve_hypercube_qw_exact(e_tot, k_tot, p_steps=p_steps, gammas=g_pred, betas=b_pred)
+        else:
+            probs = _evolve_hypercube_qw_exact(e_tot, k_tot, p_steps=p_steps)
 
     mean_s = probs @ s_mode
     d_vec = np.einsum("k,kid->id", mean_s * amp_w, u_sel)
@@ -822,6 +848,8 @@ def _run_pipeline(
     metadata: SolverMetadata,
     quantum_mode: str | None,
     use_ai3: bool,
+    use_ai1: bool = False,
+    p_steps: int = 12,
 ) -> SolverOutput:
     t0 = time.perf_counter()
     struct_c, _, inv_order = _canonicalize_structure_r3_safe(structure)
@@ -877,6 +905,8 @@ def _run_pipeline(
                 geom,
                 cid,
                 quantum_mode=quantum_mode,
+                use_ai1=use_ai1,
+                p_steps=p_steps,
                 push_amp_A=1.65,
             )
             cohs.append(coh)
@@ -1122,7 +1152,243 @@ class QuantumCavityStaticAI3Solver:
         return _run_pipeline(structure, metadata=self.metadata, quantum_mode=None, use_ai3=True)
 
 
+class QuantumCavityAI1BackboneSolver:
+    """AI-1 unsupervised MPNN Meta-QW optimizing 12-qubit backbone QW at shallow ``p=8`` (``H-CDQ``)."""
+
+    def __init__(self) -> None:
+        self.metadata = SolverMetadata(
+            solver_name="qca_ai1_qw_backbone",
+            family="quantum_cavity_allostery",
+            paradigm="hybrid_prior",
+            taxonomy_group="hybrid",
+            hybrid_subtype="H-CDQ",
+            track="B",
+            uses_orthosteric_seed=False,
+            uses_custom_graph=True,
+            consumes_canonical_graph=False,
+            uses_external_ml=True,
+            training_source="Unsupervised_Ising_SpinGlass_FreeEnergy_ZeroAllostericLabels",
+            r3_policy="native_ca",
+            liveness_mode="gpu_simulator",
+            invariance_mode="strict_deterministic",
+            quantum_execution_mode="statevector",
+            coarsening_regime="none",
+            coarsening_k_blocks=None,
+            hardware_tier="5A_NISQ",
+            uses_se3_canonicalization=False,
+            raw_native_se3_drift=0.0,
+            hardware_provenance={
+                "platform": "superconducting",
+                "n_qubits": 12,
+                "n_1q_gates": 480,
+                "n_2q_gates": 384,
+                "depth_2q": 96,
+                "data_loading_2q_gates": 0,
+                "evolution_2q_gates": 384,
+                "gate_basis": ["rz", "sx", "x", "cx"],
+                "opaque_multi_qubit_unitary": False,
+                "compilation_method": "p8_ai1_mpnn_meta_qw_sparse_2body_ising",
+            },
+            hyperparameters={"k_bits": 12, "p_steps": 8, "push_amp_A": 1.65, "meta_controller": "mpnn_ai1"},
+            version="1.0.0",
+        )
+
+    def solve(
+        self,
+        structure: CleanedStructure,
+        graph: GraphBundle,
+        orthosteric_keys: Sequence[str],
+        *,
+        seed: int = 42,
+    ) -> SolverOutput:
+        _ = (graph, orthosteric_keys, seed)
+        return _run_pipeline(
+            structure, metadata=self.metadata, quantum_mode="backbone", use_ai3=False, use_ai1=True, p_steps=8
+        )
+
+
+class QuantumCavityAI1BackboneDeepSolver:
+    """AI-1 unsupervised MPNN Meta-QW optimizing 12-qubit backbone QW at depth-matched ``p=12`` (``H-CDQ``)."""
+
+    def __init__(self) -> None:
+        self.metadata = SolverMetadata(
+            solver_name="qca_ai1_p12_qw_backbone",
+            family="quantum_cavity_allostery",
+            paradigm="hybrid_prior",
+            taxonomy_group="hybrid",
+            hybrid_subtype="H-CDQ",
+            track="B",
+            uses_orthosteric_seed=False,
+            uses_custom_graph=True,
+            consumes_canonical_graph=False,
+            uses_external_ml=True,
+            training_source="Unsupervised_Ising_SpinGlass_FreeEnergy_ZeroAllostericLabels",
+            r3_policy="native_ca",
+            liveness_mode="gpu_simulator",
+            invariance_mode="strict_deterministic",
+            quantum_execution_mode="statevector",
+            coarsening_regime="none",
+            coarsening_k_blocks=None,
+            hardware_tier="5A_Mid_NISQ",
+            uses_se3_canonicalization=False,
+            raw_native_se3_drift=0.0,
+            hardware_provenance={
+                "platform": "superconducting",
+                "n_qubits": 12,
+                "n_1q_gates": 720,
+                "n_2q_gates": 576,
+                "depth_2q": 144,
+                "data_loading_2q_gates": 0,
+                "evolution_2q_gates": 576,
+                "gate_basis": ["rz", "sx", "x", "cx"],
+                "opaque_multi_qubit_unitary": False,
+                "compilation_method": "p12_ai1_mpnn_meta_qw_sparse_2body_ising",
+            },
+            hyperparameters={"k_bits": 12, "p_steps": 12, "push_amp_A": 1.65, "meta_controller": "mpnn_ai1"},
+            version="1.0.0",
+        )
+
+    def solve(
+        self,
+        structure: CleanedStructure,
+        graph: GraphBundle,
+        orthosteric_keys: Sequence[str],
+        *,
+        seed: int = 42,
+    ) -> SolverOutput:
+        _ = (graph, orthosteric_keys, seed)
+        return _run_pipeline(
+            structure, metadata=self.metadata, quantum_mode="backbone", use_ai3=False, use_ai1=True, p_steps=12
+        )
+
+
+class QuantumCavityAI1CoupledSolver:
+    """AI-1 unsupervised MPNN Meta-QW optimizing 14-qubit coupled mode-gatekeeper QW at ``p=8`` (``H-CDQ``)."""
+
+    def __init__(self) -> None:
+        self.metadata = SolverMetadata(
+            solver_name="qca_ai1_qw_coupled",
+            family="quantum_cavity_allostery",
+            paradigm="hybrid_prior",
+            taxonomy_group="hybrid",
+            hybrid_subtype="H-CDQ",
+            track="B",
+            uses_orthosteric_seed=False,
+            uses_custom_graph=True,
+            consumes_canonical_graph=False,
+            uses_external_ml=True,
+            training_source="Unsupervised_Ising_SpinGlass_FreeEnergy_ZeroAllostericLabels",
+            r3_policy="native_ca",
+            liveness_mode="gpu_simulator",
+            invariance_mode="strict_deterministic",
+            quantum_execution_mode="statevector",
+            coarsening_regime="none",
+            coarsening_k_blocks=None,
+            hardware_tier="5A_Mid_NISQ",
+            uses_se3_canonicalization=False,
+            raw_native_se3_drift=0.0,
+            hardware_provenance={
+                "platform": "superconducting",
+                "n_qubits": 14,
+                "n_1q_gates": 672,
+                "n_2q_gates": 576,
+                "depth_2q": 128,
+                "data_loading_2q_gates": 0,
+                "evolution_2q_gates": 576,
+                "gate_basis": ["rz", "sx", "x", "cx"],
+                "opaque_multi_qubit_unitary": False,
+                "compilation_method": "p8_ai1_mpnn_meta_qw_coupled_mode_gatekeeper",
+            },
+            hyperparameters={
+                "k_mode": 8,
+                "k_rot_max": 6,
+                "p_steps": 8,
+                "push_amp_A": 1.65,
+                "meta_controller": "mpnn_ai1",
+            },
+            version="1.0.0",
+        )
+
+    def solve(
+        self,
+        structure: CleanedStructure,
+        graph: GraphBundle,
+        orthosteric_keys: Sequence[str],
+        *,
+        seed: int = 42,
+    ) -> SolverOutput:
+        _ = (graph, orthosteric_keys, seed)
+        return _run_pipeline(
+            structure, metadata=self.metadata, quantum_mode="coupled", use_ai3=False, use_ai1=True, p_steps=8
+        )
+
+
+class QuantumCavityAI1AI3CoupledSolver:
+    """Combined AI-1 Meta-QW (``p=8``) + Strict-L0 AI-3 GVP-GNN + 14-qubit coupled QW push-open (``H-CDQ``)."""
+
+    def __init__(self) -> None:
+        self.metadata = SolverMetadata(
+            solver_name="qca_ai1_ai3_coupled",
+            family="quantum_cavity_allostery",
+            paradigm="hybrid_prior",
+            taxonomy_group="hybrid",
+            hybrid_subtype="H-CDQ",
+            track="B",
+            uses_orthosteric_seed=False,
+            uses_custom_graph=True,
+            consumes_canonical_graph=False,
+            uses_external_ml=True,
+            training_source="AlloBench_StrictL0_MultiRes_Plus_Unsupervised_Ising_AI1",
+            r3_policy="native_ca",
+            liveness_mode="gpu_simulator",
+            invariance_mode="strict_deterministic",
+            quantum_execution_mode="statevector",
+            coarsening_regime="none",
+            coarsening_k_blocks=None,
+            hardware_tier="5A_Mid_NISQ",
+            uses_se3_canonicalization=False,
+            raw_native_se3_drift=0.0,
+            hardware_provenance={
+                "platform": "superconducting",
+                "n_qubits": 14,
+                "n_1q_gates": 672,
+                "n_2q_gates": 576,
+                "depth_2q": 128,
+                "data_loading_2q_gates": 0,
+                "evolution_2q_gates": 576,
+                "gate_basis": ["rz", "sx", "x", "cx"],
+                "opaque_multi_qubit_unitary": False,
+                "compilation_method": "p8_ai1_mpnn_meta_qw_coupled_mode_gatekeeper",
+            },
+            hyperparameters={
+                "k_mode": 8,
+                "k_rot_max": 6,
+                "p_steps": 8,
+                "push_amp_A": 1.65,
+                "meta_controller": "mpnn_ai1",
+            },
+            version="1.0.0",
+        )
+
+    def solve(
+        self,
+        structure: CleanedStructure,
+        graph: GraphBundle,
+        orthosteric_keys: Sequence[str],
+        *,
+        seed: int = 42,
+    ) -> SolverOutput:
+        _ = (graph, orthosteric_keys, seed)
+        return _run_pipeline(
+            structure, metadata=self.metadata, quantum_mode="coupled", use_ai3=True, use_ai1=True, p_steps=8
+        )
+
+
 __all__ = [
+    "QuantumCavityAI1AI3CoupledSolver",
+    "QuantumCavityAI1BackboneDeepSolver",
+    "QuantumCavityAI1BackboneSolver",
+    "QuantumCavityAI1CoupledSolver",
     "QuantumCavityAI3CoupledSolver",
     "QuantumCavityBackboneSolver",
     "QuantumCavityCoupledSolver",
