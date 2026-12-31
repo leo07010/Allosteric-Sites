@@ -8,9 +8,9 @@ Develop, test, and benchmark your own classical, ML, deep learning, hybrid, or q
 
 ## Active Experimental Submissions
 
-| Submission | Paradigms & Solvers | Research Proposal & Stage-1C SSOT |
+| Submission | Paradigms & Solvers | Research Proposal & Status |
 | :--- | :--- | :--- |
-| **[coherent_damped_allostery/](coherent_damped_allostery/README.md)** | `4` zero-parameter Track B finalists (`cda_gw_rsasa_blind` [`H-CQ`, `5B_Early_FTQC`], `cda_cldiff_blind` [`H-CC`], `cda_hinge_clstat_blind` [`H-CC`], `cda_gw_rsasa_seeded` [`H-CQ`, `5B_Early_FTQC`]) with mirrored unit, `SE(3)`+permutation invariance, and `R3`-purity tests | [experiments/research/coherent_damped_allostery.md](../experiments/research/coherent_damped_allostery.md) (`Status: ACTIVE_PROPOSAL`) |
+| **[sheaf_quantum_allostery/](sheaf_quantum_allostery/README.md)** | `28` zero-free-parameter solvers across 4 tracks: Track I pure Zero-ML (`19` classical / `H-CC` / `H-CQ` / `quantum` solvers), Track II Zero-Leakage Quantum+AI (`5` `H-CDQ` solvers led by `sqa_af2bind_q1_seeded` `0.2006 / 0.1941 / 0.2097`), Track III `5A_NISQ` native 2-CX chiral XY + Harada MUB circuits (`4` solvers), plus Track IV 3D Shapley/UQ actionability & blind `PDB 1NKP` | [experiments/research/sheaf_quantum_allostery.md](../experiments/research/sheaf_quantum_allostery.md) (`Status: ACTIVE_PROPOSAL`) |
 
 ---
 
@@ -171,4 +171,4 @@ Full schema definitions live in [src/evalpipe/contract.py](../src/evalpipe/contr
 - [CONTRIBUTING.md](../CONTRIBUTING.md) — Local verification commands, native Linux `.tools/` conventions, and PR checklist.
 - [docs/protocol/evaluation_protocol.md](../docs/protocol/evaluation_protocol.md) — Complete Protocol `v3.5` mathematical specification.
 - [ARCHITECTURE.md](../ARCHITECTURE.md) — Package architecture, 10-Factor Policy-as-Code rules, and Git boundaries.
-- [experiments/README.md](../experiments/README.md), [experiments/research/README.md](../experiments/research/README.md), & [experiments/research/coherent_damped_allostery.md](../experiments/research/coherent_damped_allostery.md) — Certified ledgers, Stage 2+ collaborative research workspace, and active Stage 1C candidate specification.
+- [experiments/README.md](../experiments/README.md), [experiments/research/README.md](../experiments/research/README.md), & [experiments/research/sheaf_quantum_allostery.md](../experiments/research/sheaf_quantum_allostery.md) — Certified ledgers, Stage 2+ collaborative research workspace, and active Sheaf–Quantum Allostery proposal.
