@@ -104,6 +104,9 @@ def test_is_constant_array_handles_extreme_scales_without_overflow() -> None:
     assert is_constant_array(np.array([1.0, 1.0 + 1e-13]), rel_tol=1e-12) is True
     assert is_constant_array(np.array([1.0, 1.0 + 1e-13]), rel_tol=0.0) is False
     assert is_constant_array(np.array([1.0, float("nan")]), treat_nonfinite_as_constant=True) is True
+    assert is_constant_array(np.array([1.0, float("nan")]), rel_tol=1e-12, treat_nonfinite_as_constant=False) is False
+    assert is_constant_array(np.array([1.0, float("inf")]), rel_tol=1e-12, treat_nonfinite_as_constant=False) is False
+    assert is_constant_array(np.array([1.0, float("inf")]), rel_tol=1e-12, treat_nonfinite_as_constant=True) is True
 
 
 def test_loads_json_no_duplicate_keys_rejects_nested_duplicates() -> None:

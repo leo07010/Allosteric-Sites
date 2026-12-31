@@ -140,6 +140,13 @@ def inspect_structure(
         int | None,
         typer.Option("--max-seq", help="Optional maximum auth_seq_id."),
     ] = None,
+    fallback_resolution: Annotated[
+        float | None,
+        typer.Option(
+            "--fallback-resolution",
+            help="Optional fallback resolution in Å when mmCIF headers omit resolution (e.g. _asm1.cif).",
+        ),
+    ] = None,
 ) -> None:
     """Inspect a cleaned apo mmCIF structure, its R1/R2/R3 tier, B-factor validity, and graph stats."""
     root = default_repo_root()
@@ -154,6 +161,7 @@ def inspect_structure(
         chains=chain_list,
         min_seq=min_seq,
         max_seq=max_seq,
+        fallback_resolution_A=fallback_resolution,
     )
     graph = build_structural_graph(struct, beta=0.5)
 

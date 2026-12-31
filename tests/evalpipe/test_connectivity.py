@@ -2109,3 +2109,68 @@ def test_axis3_fallback_records_unique_matched_bg_pairs() -> None:
     assert rep["axis3"] is not None
     assert rep["axis3"]["n_pos_pairs"] == 1
     assert rep["axis3"]["n_bg_pairs"] >= 1
+    assert rep["axis3"]["pair_level_uncalibrated_diagnostic"] is True
+    assert rep["axis3"]["patch_pair_perm_p"] is None
+
+
+def test_axis3_patch_pair_perm_p_calibration_and_permutation_invariance() -> None:
+    """Axis 3 tags mwu_p as pair-level diagnostic and provides permutation-invariant spatially calibrated patch_pair_perm_p."""
+    rng = np.random.default_rng(123)
+    n = 120
+    # 3D globular point cloud with separated orthosteric and allosteric patches
+    coords = rng.normal(0.0, 10.0, size=(n, 3))
+    ortho = list(range(8))
+    allo = list(range(8, 16))
+    for k, idx in enumerate(ortho):
+        coords[idx] = np.array([-14.0 + 1.5 * (k % 2), 1.5 * ((k // 2) % 2), 1.5 * (k // 4)])
+    for k, idx in enumerate(allo):
+        coords[idx] = np.array([14.0 + 1.5 * (k % 2), 1.5 * ((k // 2) % 2), 1.5 * (k // 4)])
+    dmat = np.linalg.norm(coords[:, None, :] - coords[None, :, :], axis=-1)
+    np.fill_diagonal(dmat, 0.0)
+    keys = [f"A:{i + 1}" for i in range(n)]
+
+    # 1. Genuine localized allosteric signal -> patch_pair_perm_p < 0.05 and exact permutation invariance
+    raw = rng.normal(0.0, 0.1, size=(n, 20))
+    c_sig = np.abs(raw @ raw.T)
+    for a in ortho:
+        for x in allo:
+            c_sig[a, x] = c_sig[x, a] = 4.0
+    np.fill_diagonal(c_sig, 0.0)
+    res_sig = validate_connectivity_matrix(c_sig, dmat, ortho, allo, residue_keys=keys, compute_cfb=False)
+    assert res_sig["axis3"]["pair_level_uncalibrated_diagnostic"] is True
+    assert res_sig["axis3"]["patch_pair_perm_p"] is not None
+    assert 0.0 < res_sig["axis3"]["patch_pair_perm_p"] < 0.05
+
+    perm = rng.permutation(n)
+    inv_p = np.argsort(perm)
+    res_perm = validate_connectivity_matrix(
+        c_sig[np.ix_(perm, perm)],
+        dmat[np.ix_(perm, perm)],
+        [int(inv_p[i]) for i in ortho],
+        [int(inv_p[i]) for i in allo],
+        residue_keys=[keys[i] for i in perm],
+        compute_cfb=False,
+    )
+    assert res_perm["axis3"]["patch_pair_perm_p"] == pytest.approx(res_sig["axis3"]["patch_pair_perm_p"], abs=1e-15)
+
+    # 2. Spatially smooth Gaussian random field nulls: patch_pair_perm_p avoids severe pseudoreplication FPR inflation
+    kern = np.exp(-0.5 * (dmat / 6.0) ** 2)
+    kern /= np.maximum(np.linalg.norm(kern, axis=1, keepdims=True), 1e-12)
+    n_trials = 20
+    n_patch_fp = 0
+    n_mwu_fp = 0
+    for trial in range(n_trials):
+        rng_t = np.random.default_rng(700 + trial)
+        g_mat = rng_t.normal(0.0, 1.0, size=(n, n))
+        g_sym = 0.5 * (g_mat + g_mat.T)
+        c_smooth = kern @ g_sym @ kern.T
+        np.fill_diagonal(c_smooth, 0.0)
+        r_null = validate_connectivity_matrix(c_smooth, dmat, ortho, allo, residue_keys=keys, compute_cfb=False)
+        p_patch = r_null["axis3"]["patch_pair_perm_p"]
+        assert p_patch is not None and 0.0 < p_patch <= 1.0
+        if p_patch < 0.05:
+            n_patch_fp += 1
+        if r_null["axis3"]["mwu_p"] < 0.05:
+            n_mwu_fp += 1
+    assert n_patch_fp <= 4
+    assert n_patch_fp <= n_mwu_fp

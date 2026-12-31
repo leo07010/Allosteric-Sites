@@ -912,3 +912,8 @@ def test_compare_runs_parity_filters_rank1_stability_and_allows_compatible_harne
         p_bad.write_text(bad_cand.model_dump_json(), encoding="utf-8")
         with pytest.raises(ValueError, match="harness_version"):
             compare_runs(p_base, [p_bad], n_resamples=100, seed=42)
+
+    # n_resamples < 2 rejected upfront before downstream BCa bootstrap
+    for bad_resamples in (0, 1, -5, True):
+        with pytest.raises(ValueError, match="n_resamples"):
+            compare_runs(p_base, [p_cand_a], n_resamples=bad_resamples, seed=42)  # type: ignore[arg-type]

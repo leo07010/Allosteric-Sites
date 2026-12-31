@@ -528,3 +528,46 @@ def test_cli_specificity_pseudo_patch_option_and_duplicate_json_target_list(
     dup_file.write_text('{"target_ids": ["T1"], "target_ids": ["T2"]}', encoding="utf-8")
     with pytest.raises(ValueError, match="Duplicate JSON object key"):
         _parse_target_list_option(str(dup_file))
+
+
+def test_cli_inspect_structure_fallback_resolution(cli_runner: CliRunner, tmp_path: Path) -> None:
+    """inspect-structure exposes --fallback-resolution to prevent R1->R2 downgrade on headerless _asm1.cif files."""
+    cif_lines = [
+        "data_NOHDR",
+        "_entry.id NOHDR",
+        "_exptl.method 'X-RAY DIFFRACTION'",
+        "loop_",
+        "_atom_site.group_PDB",
+        "_atom_site.id",
+        "_atom_site.type_symbol",
+        "_atom_site.label_atom_id",
+        "_atom_site.label_alt_id",
+        "_atom_site.auth_comp_id",
+        "_atom_site.auth_asym_id",
+        "_atom_site.auth_seq_id",
+        "_atom_site.pdbx_PDB_ins_code",
+        "_atom_site.Cartn_x",
+        "_atom_site.Cartn_y",
+        "_atom_site.Cartn_z",
+        "_atom_site.occupancy",
+        "_atom_site.B_iso_or_equiv",
+        "_atom_site.pdbx_PDB_model_num",
+    ]
+    aid = 1
+    for i in range(6):
+        x = 3.8 * i
+        cif_lines.append(f"ATOM {aid} C CA . ALA A {i + 1} ? {x:.3f} 0.000 0.000 1.00 18.00 1")
+        aid += 1
+        cif_lines.append(f"ATOM {aid} C CB . ALA A {i + 1} ? {x:.3f} 1.500 0.000 1.00 18.00 1")
+        aid += 1
+    cif_path = tmp_path / "nohdr_asm1.cif"
+    cif_path.write_text("\n".join(cif_lines) + "\n", encoding="utf-8")
+
+    res_default = cli_runner.invoke(app, ["inspect-structure", str(cif_path)])
+    assert res_default.exit_code == 0, res_default.output
+    assert "R2" in res_default.output
+
+    res_fallback = cli_runner.invoke(app, ["inspect-structure", str(cif_path), "--fallback-resolution", "1.9"])
+    assert res_fallback.exit_code == 0, res_fallback.output
+    assert "R1" in res_fallback.output
+    assert "1.9" in res_fallback.output

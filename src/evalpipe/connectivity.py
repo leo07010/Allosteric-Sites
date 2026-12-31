@@ -286,6 +286,138 @@ def _eval_stratified_axis3(
     return cd, float(np.clip(p_val, 0.0, 1.0)), float(sum_var)
 
 
+def _compute_axis3_patch_pair_perm_p(
+    dmat_clean: np.ndarray,
+    ortho_sorted: Sequence[int],
+    allo_sorted: Sequence[int],
+    bg_nodes: Sequence[int],
+    eval_pava: Any,
+    eval_np: Any,
+    *,
+    min_long_range_A: float,
+    dist_match_tol_A: float,
+    restrict_same_chain: bool = False,
+    chain_by_idx: Sequence[str] | None = None,
+    residue_keys: Sequence[str] | None = None,
+    n_perm: int = 200,
+) -> float | None:
+    """Deterministic distance-matched contiguous patch-pair permutation p-value for Axis 3.
+
+    Controls for spatial autocorrelation across residue pairs by comparing the observed
+    orthosteric-allosteric mean residual coupling against contiguous k-NN background
+    patches matched in distance to the orthosteric site.
+    """
+    if len(ortho_sorted) < 2 or len(allo_sorted) < 2 or not bg_nodes:
+        return None
+
+    obs_pairs: list[tuple[int, int]] = []
+    active_allo_set: set[int] = set()
+    for a in ortho_sorted:
+        for x in allo_sorted:
+            if restrict_same_chain and chain_by_idx is not None and chain_by_idx[a] != chain_by_idx[x]:
+                continue
+            if float(dmat_clean[a, x]) > min_long_range_A:
+                obs_pairs.append((a, x))
+                active_allo_set.add(x)
+    if not obs_pairs or not active_allo_set:
+        return None
+
+    active_allo = sorted(active_allo_set)
+    if restrict_same_chain and chain_by_idx is not None:
+        by_chain: dict[str, int] = {}
+        for x in active_allo:
+            ch = chain_by_idx[x]
+            by_chain[ch] = by_chain.get(ch, 0) + 1
+        k_patch = max(2, round(float(np.mean(list(by_chain.values())))))
+    else:
+        k_patch = len(active_allo)
+
+    def _canon_key(idx: int) -> tuple[str, int]:
+        return (str(residue_keys[idx]), 0) if residue_keys is not None else ("", int(idx))
+
+    ortho_by_chain: dict[str, list[int]] = {}
+    if restrict_same_chain and chain_by_idx is not None:
+        for a in ortho_sorted:
+            ortho_by_chain.setdefault(chain_by_idx[a], []).append(a)
+
+    def _min_d_ortho(node: int) -> float:
+        anchors = (
+            ortho_by_chain.get(chain_by_idx[node], [])
+            if (restrict_same_chain and chain_by_idx is not None)
+            else list(ortho_sorted)
+        )
+        if not anchors:
+            return float("inf")
+        return float(np.min(dmat_clean[node, anchors]))
+
+    finite_target_dists = [d for d in (_min_d_ortho(x) for x in active_allo) if math.isfinite(d)]
+    if not finite_target_dists:
+        return None
+    target_mean_d = float(np.mean(finite_target_dists))
+
+    bg_canon = sorted(bg_nodes, key=_canon_key)
+    bg_d_ortho = {b: _min_d_ortho(b) for b in bg_canon}
+    long_range_bg = [b for b in bg_canon if math.isfinite(bg_d_ortho[b]) and bg_d_ortho[b] > min_long_range_A]
+    if len(long_range_bg) < k_patch:
+        return None
+
+    tol_band = max(float(dist_match_tol_A), 5.0)
+    matched_seeds = [b for b in long_range_bg if abs(bg_d_ortho[b] - target_mean_d) <= tol_band]
+    if len(matched_seeds) < min(20, len(long_range_bg)):
+        matched_seeds = sorted(long_range_bg, key=lambda b: (abs(bg_d_ortho[b] - target_mean_d), _canon_key(b)))
+        matched_seeds = matched_seeds[: min(len(long_range_bg), max(20, n_perm))]
+    else:
+        matched_seeds = sorted(matched_seeds, key=_canon_key)
+
+    if len(matched_seeds) > n_perm:
+        rng = np.random.default_rng(42)
+        pick = rng.choice(len(matched_seeds), size=int(n_perm), replace=False)
+        pick.sort()
+        selected_seeds = [matched_seeds[int(i)] for i in pick]
+    else:
+        selected_seeds = matched_seeds
+
+    obs_pava = math.fsum(float(eval_pava(a, x)) for a, x in obs_pairs) / float(len(obs_pairs))
+    obs_np = math.fsum(float(eval_np(a, x)) for a, x in obs_pairs) / float(len(obs_pairs))
+
+    bg_by_chain: dict[str, list[int]] = {}
+    if restrict_same_chain and chain_by_idx is not None:
+        for b in bg_canon:
+            bg_by_chain.setdefault(chain_by_idx[b], []).append(b)
+
+    ge_pava = 0
+    ge_np = 0
+    n_valid_patches = 0
+    for seed_node in selected_seeds:
+        if restrict_same_chain and chain_by_idx is not None:
+            ch = chain_by_idx[seed_node]
+            pool = bg_by_chain.get(ch, [])
+            anchors = ortho_by_chain.get(ch, [])
+        else:
+            pool = bg_canon
+            anchors = list(ortho_sorted)
+        if len(pool) < k_patch or not anchors:
+            continue
+        pool_sorted = sorted(pool, key=lambda b: (float(dmat_clean[seed_node, b]), _canon_key(b)))
+        patch = pool_sorted[:k_patch]
+        dec_pairs = [(a, b) for a in anchors for b in patch if float(dmat_clean[a, b]) > min_long_range_A]
+        if not dec_pairs:
+            continue
+        dec_pava = math.fsum(float(eval_pava(a, b)) for a, b in dec_pairs) / float(len(dec_pairs))
+        dec_np = math.fsum(float(eval_np(a, b)) for a, b in dec_pairs) / float(len(dec_pairs))
+        n_valid_patches += 1
+        if dec_pava >= obs_pava - 1e-12:
+            ge_pava += 1
+        if dec_np >= obs_np - 1e-12:
+            ge_np += 1
+
+    if n_valid_patches == 0:
+        return None
+    p_pava = float((1 + ge_pava) / (n_valid_patches + 1))
+    p_np = float((1 + ge_np) / (n_valid_patches + 1))
+    return float(np.clip(max(p_pava, p_np), 0.0, 1.0))
+
+
 def _compute_nonparam_distance_r2(distances: np.ndarray, values: np.ndarray) -> float:
     """Compute exact permutation-invariant outlier-robust Rice (1984) nonparametric R^2(values ~ f(d)).
 
@@ -2002,6 +2134,7 @@ def validate_connectivity_matrix(
                     strata_pairs.append((a, x, bg_for_ax))
 
     n_bg_pairs = len(unique_matched_bg_pairs)
+    patch_pair_perm_p: float | None = None
     if strata_pairs:
         pava_cache: dict[tuple[int, int], float] = {}
         np_cache: dict[tuple[int, int], float] = {}
@@ -2030,6 +2163,20 @@ def validate_connectivity_matrix(
             cd_np, p_np, _ = _eval_stratified_axis3(strata_pairs, _cached_np)
             cliffs_delta = min(cd_pava, cd_np)
             mwu_p = max(p_pava, p_np)
+        patch_pair_perm_p = _compute_axis3_patch_pair_perm_p(
+            dmat_clean,
+            ortho_sorted,
+            allo_sorted,
+            bg_nodes,
+            _cached_pava,
+            _cached_np,
+            min_long_range_A=min_long_range_A,
+            dist_match_tol_A=dist_match_tol_A,
+            restrict_same_chain=restrict_same_chain,
+            chain_by_idx=chain_by_idx,
+            residue_keys=residue_keys,
+            n_perm=200,
+        )
     else:
         mwu_p = 1.0
         cliffs_delta = 0.0
@@ -2165,6 +2312,8 @@ def validate_connectivity_matrix(
             "r2_dist_nonparam": float(r2_dist_nonparam),
             "anti_proximity_passed": bool(anti_proximity_passed),
             "mwu_p": float(mwu_p),
+            "pair_level_uncalibrated_diagnostic": True,
+            "patch_pair_perm_p": patch_pair_perm_p,
             "cliffs_delta": float(cliffs_delta),
             "n_pos_pairs": n_pos_pairs,
             "n_bg_pairs": n_bg_pairs,

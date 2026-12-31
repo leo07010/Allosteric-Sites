@@ -975,3 +975,70 @@ def test_stats_complex_scalar_args_raise_value_error() -> None:
         bayesian_signed_rank_rope(diffs, prior_strength=0.5 + 1j)  # type: ignore[arg-type]
     with pytest.raises(ValueError):
         coordinate_jitter_ensemble(coords, sigma_A=1.0 + 1j)  # type: ignore[arg-type]
+
+
+def test_bca_discrete_ties_pole_crossing_and_three_strata_guards() -> None:
+    """BCa mid-p handles discrete ties, pole clamping avoids tail inversion, and 3-stratum IPW/AUROC guards cover all strata."""
+    from evalpipe.stats import _bca_from_boot_and_jack, evaluate_neutral_superiority_gate
+
+    # 1. Discrete ties: tolerance-aware mid-p avoids collapsing median([0,0,0,1,1]) CI to (0.0, 0.0)
+    disc = np.array([0.0, 0.0, 0.0, 1.0, 1.0], dtype=np.float64)
+    bca_disc = bca_bootstrap_ci(disc, stat_fn=np.median, n_resamples=2000, alpha=0.05, seed=42)
+    assert bca_disc["point"] == pytest.approx(0.0)
+    assert bca_disc["ci_low"] == pytest.approx(0.0)
+    assert bca_disc["ci_high"] == pytest.approx(1.0)
+
+    # 2. Pole crossing: 1 - a * (z0 + z_alpha) < 0 must clamp to upper tail 1.0 (not invert to 0.0!)
+    boot_hi = np.linspace(0.0, 2.0, 1000)
+    # Construct boot/jack so z0 > 3 and a > 0.15, crossing 1 - a * (z0 + z_high) < 0 at alpha=0.001
+    jack_pos_a = np.array([0.0] + [1.0] * 39, dtype=np.float64)
+    ci_lo, ci_hi, z0_hi, a_hi = _bca_from_boot_and_jack(1.999, boot_hi, jack_pos_a, alpha=0.001)
+    assert z0_hi > 2.5 and a_hi > 0.15
+    assert 1.0 - a_hi * (z0_hi + 3.2905) < 0.0
+    assert ci_hi == pytest.approx(2.0, abs=1e-9)
+    assert ci_lo >= 1.0
+
+    # Symmetric negative pole crossing clamps lower tail to 0.0 (not invert to 1.0)
+    jack_neg_a = -jack_pos_a
+    ci_lo_n, ci_hi_n, z0_lo, a_lo = _bca_from_boot_and_jack(0.001, boot_hi, jack_neg_a, alpha=0.001)
+    assert z0_lo < -2.5 and a_lo < -0.15
+    assert 1.0 - a_lo * (z0_lo - 3.2905) < 0.0
+    assert ci_lo_n == pytest.approx(0.0, abs=1e-9)
+    assert ci_hi_n <= 1.0
+
+    # 3. Three strata ('preformed', 'cryptic', 'other'): IPW & AUROC non-regression include the 3rd stratum
+    strata_3 = ["preformed"] * 4 + ["cryptic"] * 4 + ["other"] * 4
+    pr_a = np.array([0.40] * 4 + [0.40] * 4 + [0.10] * 4, dtype=np.float64)
+    pr_b = np.array([0.20] * 4 + [0.20] * 4 + [0.25] * 4, dtype=np.float64)
+    au_a = np.array([0.85] * 4 + [0.85] * 4 + [0.52] * 4, dtype=np.float64)
+    au_b = np.array([0.70] * 4 + [0.70] * 4 + [0.70] * 4, dtype=np.float64)
+
+    gate_pr = evaluate_strict_and_gate(
+        pr_a,
+        pr_b,
+        strata=strata_3,
+        enforce_stratum_guard=True,
+        n_resamples=200,
+        seed=42,
+    )
+    assert gate_pr["opposite_sign_cancellation"] is True
+    assert gate_pr["ipw_mean_diff"] == pytest.approx((0.20 + 0.20 - 0.15) / 3.0, abs=1e-9)
+    assert gate_pr["passed"] is False
+
+    dual = evaluate_neutral_superiority_gate(
+        pr_a,
+        pr_b,
+        au_a,
+        au_b,
+        pi_values=[0.05] * 12,
+        n_dist_values=[200.0] * 12,
+        strata=strata_3,
+        enforce_stratum_guard=True,
+        n_resamples=200,
+        seed=42,
+    )
+    au_gate = dual["auroc_gate"]
+    assert au_gate["opposite_sign_cancellation"] is True
+    assert au_gate["ipw_mean_diff"] == pytest.approx((0.15 + 0.15 - 0.18) / 3.0, abs=1e-9)
+    assert au_gate["criteria"]["pass_stratum_non_regression"] is False
+    assert au_gate["passed"] is False

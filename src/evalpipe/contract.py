@@ -371,6 +371,12 @@ class PreMeasurementArtifact(_StrictJsonModel):
             for op_idx, op in enumerate(self.canonical_gate_ops):
                 if not isinstance(op, dict) or "gate" not in op or "qubits" not in op:
                     raise ValueError("Each entry in canonical_gate_ops must be a dict with 'gate' and 'qubits'.")
+                unknown_keys = sorted(set(op.keys()) - {"gate", "qubits", "params"})
+                if unknown_keys:
+                    raise ValueError(
+                        f"canonical_gate_ops[{op_idx}] contains unsupported keys {unknown_keys} "
+                        "(allowed keys: 'gate', 'qubits', 'params')."
+                    )
                 raw_gate = op["gate"]
                 if not isinstance(raw_gate, str) or not raw_gate.strip():
                     raise ValueError(

@@ -61,6 +61,21 @@ def test_project_raw_scores_edge_degree_norm_and_max() -> None:
     s_max = project_raw_scores_to_residues(mat, mode="edge", edge_agg="max")
     assert np.allclose(s_max, [4.0, 6.0, 6.0, 0.0])
 
+    # Asymmetric dense edge matrix is symmetrized consistently with edge-list mode without overflow
+    asym = np.zeros((3, 3), dtype=np.float64)
+    asym[0, 1] = 10.0
+    s_asym_mean = project_raw_scores_to_residues(asym, mode="edge", edge_agg="degree_mean")
+    s_asym_max = project_raw_scores_to_residues(asym, mode="edge", edge_agg="max")
+    assert np.allclose(s_asym_mean, [5.0, 5.0, 0.0])
+    assert np.allclose(s_asym_max, [5.0, 5.0, 0.0])
+
+    huge = np.zeros((3, 3), dtype=np.float64)
+    huge[0, 1] = 1e308
+    huge[1, 0] = 1e308
+    s_huge = project_raw_scores_to_residues(huge, mode="edge", edge_agg="degree_mean")
+    assert np.all(np.isfinite(s_huge))
+    assert s_huge[0] == pytest.approx(1e308, rel=1e-12)
+
 
 def test_project_raw_scores_pocket_overlapping() -> None:
     pockets = [([1, 2, 3], 0.4), ([2, 3, 4], 0.85)]

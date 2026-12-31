@@ -334,11 +334,12 @@ def project_raw_scores_to_residues(
             mat = _sanitize_finite(np.asarray(raw, dtype=np.float64))
             n = mat.shape[0]
             np.fill_diagonal(mat, 0.0)
+            mat = 0.5 * mat + 0.5 * mat.T
             if adjacency is not None:
                 adj = np.asarray(adjacency, dtype=bool)
                 if adj.shape != (n, n):
                     raise ValueError(f"adjacency shape {adj.shape} != {(n, n)}.")
-                adj = adj.copy()
+                adj = adj | adj.T
                 np.fill_diagonal(adj, False)
             else:
                 adj = mat != 0.0

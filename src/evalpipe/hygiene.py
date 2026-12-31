@@ -1393,23 +1393,34 @@ def _build_backbone_mask(
     """Boolean (N, N) symmetric covalent backbone adjacency mask with physical Cα-Cα <= 4.5 Å guard."""
     n = len(residues)
     mask = np.zeros((n, n), dtype=bool)
-    for i in range(n - 1):
+    order = sorted(
+        range(n),
+        key=lambda idx: (
+            residues[idx].chain,
+            int(residues[idx].auth_seq_id),
+            residues[idx].ins_code,
+            residues[idx].key,
+        ),
+    )
+    for k in range(n - 1):
+        i = order[k]
+        j = order[k + 1]
         ri = residues[i]
-        rj = residues[i + 1]
+        rj = residues[j]
         if ri.chain == rj.chain and (
             abs(rj.auth_seq_id - ri.auth_seq_id) == 1
             or (rj.auth_seq_id == ri.auth_seq_id and rj.ins_code != ri.ins_code)
         ):
             if ca_dmat is not None:
-                ca_dist = float(ca_dmat[i, i + 1])
+                ca_dist = float(ca_dmat[i, j])
             else:
                 dx = ri.ca_xyz[0] - rj.ca_xyz[0]
                 dy = ri.ca_xyz[1] - rj.ca_xyz[1]
                 dz = ri.ca_xyz[2] - rj.ca_xyz[2]
                 ca_dist = math.sqrt(dx * dx + dy * dy + dz * dz)
             if ca_dist <= float(max_ca_dist_A):
-                mask[i, i + 1] = True
-                mask[i + 1, i] = True
+                mask[i, j] = True
+                mask[j, i] = True
     return mask
 
 
@@ -1896,16 +1907,27 @@ def compute_preprocessing_covariates(
     n_chain_breaks = 0
     break_flank_indices: set[int] = set()
     n_res = len(structure.residues)
-    for i in range(n_res - 1):
+    res_order = sorted(
+        range(n_res),
+        key=lambda idx: (
+            structure.residues[idx].chain,
+            int(structure.residues[idx].auth_seq_id),
+            structure.residues[idx].ins_code,
+            structure.residues[idx].key,
+        ),
+    )
+    for k in range(n_res - 1):
+        i = res_order[k]
+        j = res_order[k + 1]
         ri = structure.residues[i]
-        rj = structure.residues[i + 1]
+        rj = structure.residues[j]
         if ri.chain == rj.chain:
             seq_gap = rj.auth_seq_id - ri.auth_seq_id
-            ca_dist = float(structure.ca_dmat[i, i + 1])
+            ca_dist = float(structure.ca_dmat[i, j])
             if seq_gap > 1 or ca_dist > 4.5:
                 n_chain_breaks += 1
                 break_flank_indices.add(i)
-                break_flank_indices.add(i + 1)
+                break_flank_indices.add(j)
 
     break_arr = sorted(break_flank_indices)
     has_chain_break_within_8A_allo = bool(

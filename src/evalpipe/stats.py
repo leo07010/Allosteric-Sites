@@ -284,7 +284,17 @@ def _bca_from_boot_and_jack(
         return point, point, 0.0, 0.0
 
     n_boot = finite_boot.size
-    prop_less = float(np.mean(finite_boot < point))
+    b_scale = max(abs(float(point)), float(np.max(np.abs(finite_boot))))
+    if b_scale > 0.0 and math.isfinite(b_scale):
+        if 1e-100 <= b_scale <= 1e100:
+            diff_pt = finite_boot - point
+            tie_tol = 1e-12 * b_scale
+        else:
+            diff_pt = (finite_boot / b_scale) - (float(point) / b_scale)
+            tie_tol = 1e-12
+        prop_less = float((np.sum(diff_pt < -tie_tol) + 0.5 * np.sum(np.abs(diff_pt) <= tie_tol)) / n_boot)
+    else:
+        prop_less = 0.5
     # Clamp strictly inside (0, 1) to guarantee finite z0.
     eps = 0.5 / (n_boot + 1.0)
     prop_less_clamped = float(np.clip(prop_less, eps, 1.0 - eps))
@@ -319,10 +329,15 @@ def _bca_from_boot_and_jack(
     z_high = float(stats.norm.ppf(1.0 - alpha / 2.0))
 
     def _adj_quantile(z_alpha: float, fallback: float) -> float:
-        denom_z = 1.0 - a * (z0 + z_alpha)
-        if not math.isfinite(denom_z) or abs(denom_z) < 1e-12:
+        num_z = z0 + z_alpha
+        denom_z = 1.0 - a * num_z
+        if not math.isfinite(denom_z) or denom_z <= 1e-12:
+            if num_z > 0.0:
+                return 1.0
+            if num_z < 0.0:
+                return 0.0
             return fallback
-        q = float(stats.norm.cdf(z0 + (z0 + z_alpha) / denom_z))
+        q = float(stats.norm.cdf(z0 + num_z / denom_z))
         if not math.isfinite(q):
             return fallback
         return float(np.clip(q, 0.0, 1.0))
@@ -1170,7 +1185,7 @@ def evaluate_strict_and_gate(
             }
 
         reg_tol = float(max_stratum_regression)
-        if "preformed" in stratum_summaries and "cryptic" in stratum_summaries:
+        if len(unique_strata) == 2 and "preformed" in stratum_summaries and "cryptic" in stratum_summaries:
             m_pre = stratum_summaries["preformed"]["mean_diff"]
             m_cry = stratum_summaries["cryptic"]["mean_diff"]
             opposite_sign_cancellation = bool((m_pre > 0.0 and m_cry < -reg_tol) or (m_cry > 0.0 and m_pre < -reg_tol))
@@ -1412,6 +1427,7 @@ def evaluate_neutral_superiority_gate(
     au_ipw_mean_diff: float | None = None
     au_min_stratum_mean: float | None = None
     auroc_pass_ipw_non_regression = True
+    auroc_pass_stratum_non_regression = True
     if strata is not None:
         strata_arr = np.asarray(list(strata), dtype=object)
         if strata_arr.size != au_a.size:
@@ -1430,7 +1446,7 @@ def evaluate_neutral_superiority_gate(
                 "p_two_sided": float(sub_w["p_two_sided"]),
             }
         reg_tol = float(max_stratum_regression)
-        if "preformed" in au_stratum_summaries and "cryptic" in au_stratum_summaries:
+        if len(unique_strata) == 2 and "preformed" in au_stratum_summaries and "cryptic" in au_stratum_summaries:
             m_pre = au_stratum_summaries["preformed"]["mean_diff"]
             m_cry = au_stratum_summaries["cryptic"]["mean_diff"]
             au_opposite_sign_cancellation = bool(
@@ -1446,6 +1462,7 @@ def evaluate_neutral_superiority_gate(
         au_ipw_mean_diff = _safe_mean_1d([au_stratum_summaries[k]["mean_diff"] for k in au_ipw_keys])
         au_min_stratum_mean = float(min(au_stratum_summaries[k]["mean_diff"] for k in unique_strata))
         auroc_pass_ipw_non_regression = bool(au_ipw_mean_diff >= float(min_auroc_delta))
+        auroc_pass_stratum_non_regression = bool(au_min_stratum_mean >= -float(max_stratum_regression))
 
     auroc_pass_directional = bool(au_bca["point"] >= float(min_auroc_delta))
     auroc_pass_bca_non_regression = bool(au_bca["ci_low"] >= -float(max_auroc_ci_regression))
@@ -1456,6 +1473,7 @@ def evaluate_neutral_superiority_gate(
             and auroc_pass_bca_non_regression
             and auroc_pass_no_cancel
             and auroc_pass_ipw_non_regression
+            and auroc_pass_stratum_non_regression
         )
     else:
         auroc_passed = bool(auroc_pass_directional and auroc_pass_bca_non_regression)
@@ -1468,6 +1486,7 @@ def evaluate_neutral_superiority_gate(
             "pass_bca_non_regression": auroc_pass_bca_non_regression,
             "pass_no_stratum_cancellation": auroc_pass_no_cancel,
             "pass_ipw_non_regression": auroc_pass_ipw_non_regression,
+            "pass_stratum_non_regression": auroc_pass_stratum_non_regression,
         },
         "thresholds": {
             "alpha": float(alpha),

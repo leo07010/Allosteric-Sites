@@ -987,7 +987,9 @@ def verify_stage2_hardware_invariance(
             block_ids_missing_warning = True
 
     mean_orig_s = orig_u_s[0] + np.mean(orig_u_s - orig_u_s[0:1], axis=0)
-    mean_orig = np.mean(orig_u, axis=0) if (1e-100 <= u_scale <= 1e100) else (mean_orig_s * u_scale)
+    mean_orig = (
+        (orig_u[0] + np.mean(orig_u - orig_u[0:1], axis=0)) if (1e-100 <= u_scale <= 1e100) else (mean_orig_s * u_scale)
+    )
     sig_std_s = float(np.std(mean_orig_s))
     if not math.isfinite(sig_std_s) or sig_std_s <= 1e-12:
         return {
@@ -996,7 +998,7 @@ def verify_stage2_hardware_invariance(
             "error": "Degenerate constant mean score across Stage-2 repeats.",
         }
 
-    v_j_s = np.var(orig_u_s, axis=0, ddof=1)
+    v_j_s = np.var(orig_u_s - orig_u_s[0:1], axis=0, ddof=1)
     sigma_pool_sq_s = float(np.mean(v_j_s))
     if not (np.all(np.isfinite(v_j_s)) and math.isfinite(sigma_pool_sq_s)):
         return {
@@ -1047,9 +1049,10 @@ def verify_stage2_hardware_invariance(
         df2_eff = float(n_rep - 1)
     else:
         df_t = d0_val + float(n_rep - 1)
-        v_max_s = float(np.max(v_j_s)) if v_j_s.size > 0 else 0.0
+        v_df_s = np.maximum(v_j_s, tau0_sq_s)
+        v_max_s = float(np.max(v_df_s)) if v_df_s.size > 0 else 0.0
         if v_max_s > 0.0 and math.isfinite(v_max_s):
-            v_rel = v_j_s / v_max_s
+            v_rel = v_df_s / v_max_s
             v_sq_sum = float(np.sum(v_rel**2))
             m_eff = float((float(np.sum(v_rel)) ** 2) / v_sq_sum) if v_sq_sum > 1e-24 else float(m_units)
         else:
@@ -1173,7 +1176,7 @@ def verify_stage2_hardware_invariance(
                     max_cmat_abs = 0.0
                 elif 1e-100 <= c_scale_full <= 1e100:
                     with np.errstate(over="ignore", invalid="ignore"):
-                        c_mean = np.mean(o_mats, axis=0)
+                        c_mean = o_mats[0] + np.mean([m - o_mats[0] for m in o_mats], axis=0)
                         c_abs_diffs = [
                             float(np.max(np.abs(cm - c_mean))) if np.all(np.isfinite(cm - c_mean)) else float("inf")
                             for cm in x_mats
@@ -1199,7 +1202,7 @@ def verify_stage2_hardware_invariance(
                 if c_scale_off > 0.0 and math.isfinite(c_scale_off):
                     o_off_s = [m[off] / c_scale_off for m in o_mats]
                     x_off_s = [m[off] / c_scale_off for m in x_mats]
-                    c_mean_off_s = np.mean(o_off_s, axis=0)
+                    c_mean_off_s = o_off_s[0] + np.mean([m - o_off_s[0] for m in o_off_s], axis=0)
                     offdiag_mean_rms_s = math.sqrt(float(np.mean(c_mean_off_s**2))) if c_mean_off_s.size > 0 else 0.0
 
                 # Scale-safe diagonal repeatability + zero-mean canceling-noise + drift gate.
@@ -1227,7 +1230,7 @@ def verify_stage2_hardware_invariance(
                 else:
                     diag_o_s = diag_o / diag_scale_all
                     diag_x_s = diag_x / diag_scale_all
-                    diag_mean_s = np.mean(diag_o_s, axis=0)
+                    diag_mean_s = diag_o_s[0] + np.mean(diag_o_s - diag_o_s[0:1], axis=0)
                     diag_dev_o_s = diag_o_s - diag_mean_s[None, :]
                     diag_dev_x_s = diag_x_s - diag_mean_s[None, :]
                     if not (np.all(np.isfinite(diag_dev_o_s)) and np.all(np.isfinite(diag_dev_x_s))):
@@ -1538,15 +1541,33 @@ def verify_stage2_hardware_invariance(
                                 w_pairs = np.ones(int(triu_r.size), dtype=np.float64)
 
                             n_c_pairs = max(1, int(o_pairs.shape[1]))
+                            c_mean_pairs = (
+                                (o_pairs[0] + np.mean(o_pairs - o_pairs[0:1], axis=0))
+                                if o_pairs.shape[1] > 0
+                                else np.empty(0, dtype=np.float64)
+                            )
                             v_p_s = (
-                                np.var(o_pairs, axis=0, ddof=1)
+                                np.var(o_pairs - o_pairs[0:1], axis=0, ddof=1)
                                 if o_pairs.shape[1] > 0
                                 else np.zeros(1, dtype=np.float64)
                             )
-                            wv_p_s = (w_pairs * v_p_s) if o_pairs.shape[1] > 0 else np.zeros(1, dtype=np.float64)
-                            wv_max_s = float(np.max(wv_p_s)) if wv_p_s.size > 0 else 0.0
+                            c_sigma_pool_sq = float(np.mean(v_p_s)) if v_p_s.size > 0 else 0.0
+                            c_sigma_pool = math.sqrt(max(c_sigma_pool_sq, 0.0))
+                            c_sig_scale = (
+                                max(float(np.std(c_mean_pairs)), float(np.max(np.abs(c_mean_pairs))))
+                                if c_mean_pairs.size > 0
+                                else 1.0
+                            )
+                            c_tau0_s = max(1e-6 * c_sig_scale, 2.0 * c_sig_scale / float(shots_int))
+                            c_tau0_sq_s = c_tau0_s * c_tau0_s
+                            wv_df_s = (
+                                (w_pairs * np.maximum(v_p_s, c_tau0_sq_s))
+                                if o_pairs.shape[1] > 0
+                                else np.zeros(1, dtype=np.float64)
+                            )
+                            wv_max_s = float(np.max(wv_df_s)) if wv_df_s.size > 0 else 0.0
                             if wv_max_s > 0.0 and math.isfinite(wv_max_s):
-                                wv_rel = wv_p_s / wv_max_s
+                                wv_rel = wv_df_s / wv_max_s
                                 wv_sq_sum = float(np.sum(wv_rel**2))
                                 c_m_eff = (
                                     float((float(np.sum(wv_rel)) ** 2) / wv_sq_sum)
@@ -1579,7 +1600,7 @@ def verify_stage2_hardware_invariance(
                                 ms_norm = float(np.linalg.norm(ms))
                                 eta_syms.append((2.0 * float(np.linalg.norm(am)) / ms_norm) if ms_norm > 0.0 else 0.0)
                             max_eta_sym = max(eta_syms) if eta_syms else 0.0
-                            a_mean = np.mean(a_o_mats, axis=0)
+                            a_mean = a_o_mats[0] + np.mean([m - a_o_mats[0] for m in a_o_mats], axis=0)
                             rep_asym_pairs = [
                                 float(np.linalg.norm(a_o_mats[a] - a_o_mats[b]) / norm_mean_s)
                                 for a in range(n_rep)
@@ -1608,16 +1629,6 @@ def verify_stage2_hardware_invariance(
                             # Smyth (2004) Empirical-Bayes per-unit max-t guard on deduplicated
                             # connectivity pairs so localized single-pair or intra-block bias fails
                             # closed even when global Frobenius energy is diluted across many pairs.
-                            c_mean_pairs = np.mean(o_pairs, axis=0) if o_pairs.shape[1] > 0 else np.empty(0)
-                            c_sigma_pool_sq = float(np.mean(v_p_s)) if v_p_s.size > 0 else 0.0
-                            c_sigma_pool = math.sqrt(max(c_sigma_pool_sq, 0.0))
-                            c_sig_scale = (
-                                max(float(np.std(c_mean_pairs)), float(np.max(np.abs(c_mean_pairs))))
-                                if c_mean_pairs.size > 0
-                                else 1.0
-                            )
-                            c_tau0_s = max(1e-6 * c_sig_scale, 2.0 * c_sig_scale / float(shots_int))
-                            c_tau0_sq_s = c_tau0_s * c_tau0_s
                             c_v_mod_s = (d0_val * c_sigma_pool_sq + float(n_rep - 1) * v_p_s) / (
                                 d0_val + float(n_rep - 1)
                             )

@@ -2092,3 +2092,123 @@ def test_exporter_offline_block_assignments_partition_bijection_invariance(
         assert rep_soft.invariance_check["passed"] is False
         with pytest.raises(ValueError, match="Non-bijective"):
             evaluate_predictions_file(pf, tier="tier1_dev", require_invariance=True, base_dir=ws)
+
+
+def test_offline_fixed_denominator_native_pocket_on_failed_record(tmp_path: Path) -> None:
+    """Offline evaluate_predictions_file penalizes crashed discrete-pocket targets in fixed native_pocket denominator."""
+    root = tmp_path / "offline_nat_pocket"
+    (root / "data" / "structures").mkdir(parents=True)
+    (root / "data" / "benchmarks").mkdir(parents=True)
+
+    def _write_cif(path: Path, pdb_id: str) -> None:
+        lines = [
+            f"data_{pdb_id}",
+            f"_entry.id {pdb_id}",
+            "_exptl.method 'X-RAY DIFFRACTION'",
+            "_refine.ls_d_res_high 1.8",
+            "loop_",
+            "_atom_site.group_PDB",
+            "_atom_site.id",
+            "_atom_site.type_symbol",
+            "_atom_site.label_atom_id",
+            "_atom_site.label_alt_id",
+            "_atom_site.auth_comp_id",
+            "_atom_site.auth_asym_id",
+            "_atom_site.auth_seq_id",
+            "_atom_site.pdbx_PDB_ins_code",
+            "_atom_site.Cartn_x",
+            "_atom_site.Cartn_y",
+            "_atom_site.Cartn_z",
+            "_atom_site.occupancy",
+            "_atom_site.B_iso_or_equiv",
+            "_atom_site.pdbx_PDB_model_num",
+        ]
+        aid = 1
+        for i in range(20):
+            x = 3.8 * i
+            y = 3.0 * math.sin(i * 0.7)
+            z = 3.0 * math.cos(i * 0.7)
+            lines.append(f"ATOM {aid} C CA . ALA A {i + 1} ? {x:.3f} {y:.3f} {z:.3f} 1.00 15.00 1")
+            aid += 1
+            lines.append(f"ATOM {aid} C CB . ALA A {i + 1} ? {x:.3f} {y + 1.5:.3f} {z:.3f} 1.00 15.00 1")
+            aid += 1
+        path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+    _write_cif(root / "data" / "structures" / "t1.cif", "T1NP")
+    _write_cif(root / "data" / "structures" / "t2.cif", "T2NP")
+    manifest = TierManifest(
+        tier="tier1_dev",
+        created_utc="2026-01-01T00:00:00Z",
+        n_entries=2,
+        entries=[
+            BenchmarkEntry(
+                target_id="t1",
+                tier="tier1_dev",
+                stratum="preformed",
+                archetype="compact_globular",
+                uniprot_id="P1",
+                apo_pdb="T1NP",
+                apo_chains=["A"],
+                apo_cif_path="data/structures/t1.cif",
+                apo_resolution_A=1.8,
+                orthosteric_residues=["A:1", "A:2"],
+                allosteric_residues=["A:16", "A:17", "A:18", "A:19"],
+                n_residues_apo=20,
+            ),
+            BenchmarkEntry(
+                target_id="t2",
+                tier="tier1_dev",
+                stratum="preformed",
+                archetype="compact_globular",
+                uniprot_id="P2",
+                apo_pdb="T2NP",
+                apo_chains=["A"],
+                apo_cif_path="data/structures/t2.cif",
+                apo_resolution_A=1.8,
+                orthosteric_residues=["A:1", "A:2"],
+                allosteric_residues=["A:16", "A:17", "A:18", "A:19"],
+                n_residues_apo=20,
+            ),
+        ],
+    )
+    m_path = root / "data" / "benchmarks" / "tier1_dev.json"
+    m_path.write_text(manifest.model_dump_json(indent=2) + "\n", encoding="utf-8")
+    m_sha = compute_sha256(m_path)
+    (root / "data" / "benchmarks" / "manifest_hashes.json").write_text(
+        json.dumps({"files": {"data/benchmarks/tier1_dev.json": m_sha}}, indent=2),
+        encoding="utf-8",
+    )
+
+    keys = [f"A:{i + 1}" for i in range(20)]
+    # Target 1: discrete pocket scores hitting the exact allosteric pocket; Target 2: missing prediction (failed_crash)
+    discrete_scores = [0.0] * 15 + [1.0, 1.0, 1.0, 1.0, 0.0]
+    meta = SolverMetadata(
+        solver_name="offline_discrete_pocket",
+        family="cavity_geometry",
+        paradigm="classical_physics",
+        taxonomy_group="classical",
+        track="B",
+        uses_orthosteric_seed=False,
+    )
+    pred_path = root / "preds.json"
+    pred_path.write_text(
+        json.dumps(
+            {
+                "metadata": meta.model_dump(),
+                "seed_regime": "unseeded",
+                "manifest_sha256": m_sha,
+                "beta": 0.5,
+                "predictions": [
+                    {"target_id": "t1", "residue_keys": keys, "residue_scores": discrete_scores},
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    rep = evaluate_predictions_file(pred_path, tier="tier1_dev", mode="fast", require_invariance=False, base_dir=root)
+    assert rep.n_evaluated == 1
+    assert rep.n_failed == 1
+    overall = rep.aggregate_summary["overall"]
+    assert overall["n_native_pocket_evaluated"] == 2
+    assert overall["mean_native_pocket_max_ji_top5"] == pytest.approx(0.5)
+    assert overall["native_pocket_top5_hit_rate"] == pytest.approx(0.5)

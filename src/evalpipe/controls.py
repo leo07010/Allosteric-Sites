@@ -487,10 +487,10 @@ def negative_control_2a_matched_surface_patches(
     # empty oligomer centroid.
     site_sizes: list[int] = []
     if allo_sites_indices:
-        for site in allo_sites_indices:
-            valid_site = sorted({int(i) for i in site if 0 <= int(i) < n})
-            if valid_site:
-                site_sizes.append(len(valid_site))
+        parsed_sites = [sorted({int(i) for i in site if 0 <= int(i) < n}) for site in allo_sites_indices]
+        major_sites = [s for s in parsed_sites if len(s) >= 3]
+        chosen_sites = major_sites if major_sites else [s for s in parsed_sites if s]
+        site_sizes = [len(s) for s in chosen_sites]
     if not site_sizes:
         site_sizes = [int(allo_arr.size)]
 

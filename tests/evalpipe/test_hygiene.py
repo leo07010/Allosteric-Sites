@@ -1051,3 +1051,100 @@ def test_graph_bundle_with_weights_rejects_complex_and_bool(
         with pytest.raises(ValueError, match="bool"):
             graph.with_weights(np.ones((10, 10), dtype=bool))
     assert not caught
+
+
+def test_build_structural_graph_and_chain_break_scan_permutation_invariant(
+    make_synthetic_struct_and_graph: Any,
+    tmp_path: Path,
+) -> None:
+    """build_structural_graph and compute_preprocessing_covariates are invariant to residue ordering in CleanedStructure."""
+    from evalpipe.hygiene import CleanedStructure, compute_preprocessing_covariates
+
+    struct, _graph = make_synthetic_struct_and_graph(n=20)
+    # Introduce a deliberate chain break (gap in auth_seq_id) between residue 9 and 10
+    brk_residues = []
+    for idx, r in enumerate(struct.residues):
+        seq_id = r.auth_seq_id + (5 if idx >= 10 else 0)
+        key = f"{r.chain}:{seq_id}"
+        brk_residues.append(
+            ResidueInfo(
+                key=key,
+                chain=r.chain,
+                auth_seq_id=seq_id,
+                ins_code=r.ins_code,
+                comp=r.comp,
+                ca_xyz=r.ca_xyz,
+                cb_or_centroid_xyz=r.cb_or_centroid_xyz,
+                ca_b=r.ca_b,
+                z_b=r.z_b,
+                rsasa=r.rsasa,
+                ca_neighbors_10a=r.ca_neighbors_10a,
+                uniprot_id=r.uniprot_id,
+                canonical_seq_id=r.canonical_seq_id,
+            )
+        )
+    s_orig = CleanedStructure(
+        pdb_id=struct.pdb_id,
+        cif_path=struct.cif_path,
+        title=struct.title,
+        method=struct.method,
+        resolution_A=struct.resolution_A,
+        resolution_tier=struct.resolution_tier,
+        b_factor_valid=struct.b_factor_valid,
+        b_factor_reason=struct.b_factor_reason,
+        chains=struct.chains,
+        residues=brk_residues,
+        key_to_idx={r.key: i for i, r in enumerate(brk_residues)},
+        ca_coords=struct.ca_coords.copy(),
+        cb_coords=struct.cb_coords.copy(),
+        ca_dmat=struct.ca_dmat.copy(),
+        heavy_atoms_by_idx=[list(a) for a in struct.heavy_atoms_by_idx],
+        rsasa_array=struct.rsasa_array.copy(),
+        z_b_array=struct.z_b_array.copy(),
+        ca_neighbors_10a_array=struct.ca_neighbors_10a_array.copy(),
+        stripped_het_counts=dict(struct.stripped_het_counts),
+    )
+    g_orig = build_structural_graph(s_orig, beta=0.5)
+
+    rng = np.random.default_rng(77)
+    perm = rng.permutation(len(brk_residues))
+    inv_p = np.argsort(perm)
+    perm_residues = [brk_residues[int(i)] for i in perm]
+    s_perm = CleanedStructure(
+        pdb_id=s_orig.pdb_id,
+        cif_path=s_orig.cif_path,
+        title=s_orig.title,
+        method=s_orig.method,
+        resolution_A=s_orig.resolution_A,
+        resolution_tier=s_orig.resolution_tier,
+        b_factor_valid=s_orig.b_factor_valid,
+        b_factor_reason=s_orig.b_factor_reason,
+        chains=s_orig.chains,
+        residues=perm_residues,
+        key_to_idx={r.key: i for i, r in enumerate(perm_residues)},
+        ca_coords=s_orig.ca_coords[perm].copy(),
+        cb_coords=s_orig.cb_coords[perm].copy(),
+        ca_dmat=s_orig.ca_dmat[np.ix_(perm, perm)].copy(),
+        heavy_atoms_by_idx=[list(s_orig.heavy_atoms_by_idx[int(i)]) for i in perm],
+        rsasa_array=s_orig.rsasa_array[perm].copy(),
+        z_b_array=s_orig.z_b_array[perm].copy(),
+        ca_neighbors_10a_array=s_orig.ca_neighbors_10a_array[perm].copy(),
+        stripped_het_counts=dict(s_orig.stripped_het_counts),
+    )
+    g_perm = build_structural_graph(s_perm, beta=0.5)
+
+    assert np.array_equal(g_perm.backbone_mask[np.ix_(inv_p, inv_p)], g_orig.backbone_mask)
+    assert np.array_equal(g_perm.noncovalent_mask[np.ix_(inv_p, inv_p)], g_orig.noncovalent_mask)
+    assert float(np.max(np.abs(g_perm.eps_matrix[np.ix_(inv_p, inv_p)] - g_orig.eps_matrix))) == 0.0
+    assert float(np.max(np.abs(g_perm.weight_matrix[np.ix_(inv_p, inv_p)] - g_orig.weight_matrix))) == 0.0
+    assert g_perm.edge_class_counts == g_orig.edge_class_counts
+
+    dummy_cif = tmp_path / "missing.cif"
+    allo_keys = [brk_residues[10].key, brk_residues[11].key]
+    ortho_keys = [brk_residues[0].key, brk_residues[1].key]
+    cov_orig = compute_preprocessing_covariates(s_orig, dummy_cif, allo_keys, ortho_keys, raw_atoms=[])
+    cov_perm = compute_preprocessing_covariates(s_perm, dummy_cif, allo_keys, ortho_keys, raw_atoms=[])
+    assert cov_orig["n_chain_breaks"] >= 1
+    assert cov_perm["n_chain_breaks"] == cov_orig["n_chain_breaks"]
+    assert cov_perm["has_chain_break_within_8A_allo"] == cov_orig["has_chain_break_within_8A_allo"]
+    assert cov_perm["has_chain_break_within_8A_ortho"] == cov_orig["has_chain_break_within_8A_ortho"]

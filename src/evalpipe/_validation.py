@@ -142,8 +142,8 @@ def is_constant_array(
     arr = np.asarray(values, dtype=np.float64).ravel()
     if arr.size <= 1:
         return True
-    if treat_nonfinite_as_constant and not bool(np.all(np.isfinite(arr))):
-        return True
+    if not bool(np.all(np.isfinite(arr))):
+        return bool(treat_nonfinite_as_constant)
     s_min = float(np.min(arr))
     s_max = float(np.max(arr))
     if s_min == s_max:

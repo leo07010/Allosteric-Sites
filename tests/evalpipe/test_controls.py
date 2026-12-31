@@ -1595,3 +1595,32 @@ def test_null_n2_shell_overflow_and_fpocket_scalar_validation() -> None:
                     **bad_kw,  # type: ignore[arg-type]
                 )
     assert not caught
+
+
+def test_control2a_filters_sub3_residue_site_fragments() -> None:
+    """Direct calls to negative_control_2a_matched_surface_patches ignore <3-residue fragments when major sites exist."""
+    n = 40
+    coords = np.column_stack(
+        [
+            np.arange(n, dtype=np.float64) * 3.8,
+            np.sin(np.arange(n, dtype=np.float64) * 0.5) * 2.0,
+            np.zeros(n, dtype=np.float64),
+        ]
+    )
+    scores = np.linspace(0.1, 1.0, n)
+    burial = np.full(n, 8.0, dtype=np.float64)
+    major_site = list(range(15, 25))
+    fragment = [30]
+    res = negative_control_2a_matched_surface_patches(
+        scores,
+        coords,
+        burial,
+        ortho_indices=[0, 1, 2],
+        allo_indices=major_site + fragment,
+        allo_sites_indices=[major_site, fragment],
+        n_draws=50,
+        n_patch_draws=50,
+        seed=42,
+    )
+    assert res["site_sizes"] == [10]
+    assert res["patch_size"] == 10

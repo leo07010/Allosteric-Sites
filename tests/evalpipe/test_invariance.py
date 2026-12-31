@@ -2040,3 +2040,140 @@ def test_unified_trapezoid_soft_rank_exactness_reversal_continuity_and_scale_sta
         st_ext = inv_mod._soft_threshold_toward(a_ext, sm_ext, 1e307)
         assert np.all(np.isfinite(st_ext))
     assert not caught
+
+
+def test_stage2_shift_stabilized_ulp_identical_repeats_and_unequal_blocks() -> None:
+    """Shift-stabilized Stage-2 variance/means prevent 1-ULP m_eff collapse, preserve identical-cmat Spearman=1.0, and keep weighted Satterthwaite calibrated."""
+    # 1. Identical score repeats (M=20, R=3): 1-ULP np.var noise must not collapse m_eff -> 1.0
+    det = np.linspace(0.0, 1.0, 20)
+    sig_std = float(np.std(det))
+    xf_bad = det + 0.01 * sig_std
+    res_score = verify_stage2_hardware_invariance([det, det, det], [xf_bad, xf_bad], shots=1000)
+    assert res_score["passed"] is False
+    assert res_score["f_crit"] == pytest.approx(3.145, abs=0.01)
+    assert res_score["max_f_ratio"] > res_score["f_crit"]
+
+    # Sub-floor quantized perturbation on 1 unit must also keep m_eff == M (floor consistent with tau0_sq_s)
+    det_q = [det.copy(), det.copy(), det.copy()]
+    det_q[1][0] += 1e-12
+    res_quant = verify_stage2_hardware_invariance(det_q, [xf_bad, xf_bad], shots=1000)
+    assert res_quant["passed"] is False
+    assert res_quant["f_crit"] == pytest.approx(3.145, abs=0.01)
+
+    # 2. Identical connectivity-matrix repeats (n=12, 66 unique pairs): preserve df1=66, df2=132, Spearman=1.0
+    rng = np.random.default_rng(7)
+    n = 12
+    mat_a = rng.uniform(0.1, 1.0, size=(n, n))
+    c_mat = 0.5 * (mat_a + mat_a.T)
+    np.fill_diagonal(c_mat, 0.0)
+    c_bad = c_mat.copy()
+    c_bad[0, 1] += 0.05
+    c_bad[1, 0] += 0.05
+    c_bad *= 1.003
+
+    res_cmat_bad = verify_stage2_hardware_invariance(
+        [det[:n] + rng.normal(0.0, 1e-4, n) for _ in range(3)],
+        [det[:n] + rng.normal(0.0, 1e-4, n) for _ in range(2)],
+        shots=1000,
+        orig_cmats=[c_mat, c_mat, c_mat],
+        xform_cmats=[c_bad, c_bad],
+    )
+    cm_bad = res_cmat_bad["cmat_stage2"]
+    assert cm_bad["passed"] is False
+    assert cm_bad["cmat_df1_eff"] == pytest.approx(66.0, abs=1e-9)
+    assert cm_bad["cmat_df2_eff"] == pytest.approx(132.0, abs=1e-9)
+    assert cm_bad["cmat_f_mult"] < 1.4
+
+    # Identical tied connectivity matrices achieve exact min_c_xf_rho == 1.0 and zero drift
+    c_tied = np.full((n, n), 0.3, dtype=np.float64)
+    c_tied[:6, :6] = 0.7
+    np.fill_diagonal(c_tied, 0.0)
+    res_cmat_id = verify_stage2_hardware_invariance(
+        [det[:n], det[:n], det[:n]],
+        [det[:n], det[:n]],
+        shots=1000,
+        orig_cmats=[c_tied, c_tied, c_tied],
+        xform_cmats=[c_tied, c_tied],
+    )
+    assert res_cmat_id["passed"] is True
+    cm_id = res_cmat_id["cmat_stage2"]
+    assert cm_id["passed"] is True
+    assert cm_id["min_xf_rho"] == pytest.approx(1.0, abs=1e-12)
+    assert cm_id["min_rep_rho"] == pytest.approx(1.0, abs=1e-12)
+    assert cm_id["max_t_stat"] == pytest.approx(0.0, abs=1e-12)
+
+    # 3. Unequal-size blocks: weighted Satterthwaite controls Type I error on noisy invariant runs
+    # while unweighted per-pair Smyth EB max-t still rejects localized bias on a small block pair.
+    block_sizes = [40, 40, 4, 4]
+    block_ids = np.concatenate([np.full(sz, bi, dtype=np.int64) for bi, sz in enumerate(block_sizes)])
+    n_ub = int(block_ids.size)
+    k_ub = len(block_sizes)
+    triu_k = np.triu_indices(k_ub, k=1)
+    base_k = np.array(
+        [
+            [0.0, 0.60, 0.45, 0.35],
+            [0.60, 0.0, 0.50, 0.30],
+            [0.45, 0.50, 0.0, 0.25],
+            [0.35, 0.30, 0.25, 0.0],
+        ],
+        dtype=np.float64,
+    )
+    w_expected = np.array(
+        [2 * block_sizes[i] * block_sizes[j] for i in range(k_ub) for j in range(i + 1, k_ub)],
+        dtype=np.float64,
+    )
+    expected_m_eff = float((np.sum(w_expected) ** 2) / np.sum(w_expected**2))
+
+    def _lift_ub(vals_6: np.ndarray) -> np.ndarray:
+        mk = np.zeros((k_ub, k_ub), dtype=np.float64)
+        mk[triu_k] = vals_6
+        mk = mk + mk.T
+        full = mk[np.ix_(block_ids, block_ids)]
+        np.fill_diagonal(full, 0.0)
+        return full
+
+    base_sc_k = np.array([0.40, 0.30, 0.20, 0.10], dtype=np.float64)
+    sc_id = [base_sc_k[block_ids] for _ in range(3)]
+    c_ub_id = [_lift_ub(base_k[triu_k]) for _ in range(3)]
+    res_ub_id = verify_stage2_hardware_invariance(
+        sc_id,
+        sc_id[:2],
+        shots=4096,
+        block_ids=block_ids,
+        orig_cmats=c_ub_id,
+        xform_cmats=c_ub_id[:2],
+    )
+    assert res_ub_id["passed"] is True
+    assert res_ub_id["cmat_stage2"]["cmat_df1_eff"] == pytest.approx(expected_m_eff, abs=1e-4)
+    assert res_ub_id["cmat_stage2"]["cmat_df1_eff"] < 2.0
+
+    # Zero-bias Gaussian noise across 50 seeds maintains tight Type I error control under weighted Satterthwaite
+    n_false_reject = 0
+    for s_i in range(50):
+        rng_s = np.random.default_rng(1000 + s_i)
+        o_sc_s = [(base_sc_k + rng_s.normal(0.0, 0.002, size=k_ub))[block_ids] for _ in range(3)]
+        x_sc_s = [(base_sc_k + rng_s.normal(0.0, 0.002, size=k_ub))[block_ids] for _ in range(2)]
+        o_cm_s = [_lift_ub(base_k[triu_k] + rng_s.normal(0.0, 0.004, size=6)) for _ in range(3)]
+        x_cm_s = [_lift_ub(base_k[triu_k] + rng_s.normal(0.0, 0.004, size=6)) for _ in range(2)]
+        r_mc = verify_stage2_hardware_invariance(
+            o_sc_s, x_sc_s, shots=4096, block_ids=block_ids, orig_cmats=o_cm_s, xform_cmats=x_cm_s
+        )
+        if not r_mc["cmat_stage2"]["passed"]:
+            n_false_reject += 1
+    assert n_false_reject <= 1
+
+    # Localized bias on the smallest block pair (2, 3) is still caught by unweighted per-pair max-t
+    bad_vals = base_k[triu_k].copy()
+    bad_vals[-1] += 0.15
+    res_ub_small_bias = verify_stage2_hardware_invariance(
+        sc_id,
+        sc_id[:2],
+        shots=4096,
+        block_ids=block_ids,
+        orig_cmats=c_ub_id,
+        xform_cmats=[_lift_ub(bad_vals), c_ub_id[0]],
+    )
+    assert n_ub == 88
+    assert res_ub_small_bias["passed"] is False
+    assert res_ub_small_bias["cmat_stage2"]["passed"] is False
+    assert res_ub_small_bias["cmat_stage2"]["max_t_stat"] > res_ub_small_bias["cmat_stage2"]["t_crit"]

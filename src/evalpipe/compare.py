@@ -496,11 +496,9 @@ def compare_runs(
     if (
         isinstance(n_resamples, (bool, np.bool_))
         or not isinstance(n_resamples, (int, np.integer))
-        or int(n_resamples) <= 0
+        or int(n_resamples) < 2
     ):
-        raise ValueError(
-            f"n_resamples must be a positive integer (>= 1), not {type(n_resamples).__name__} ({n_resamples!r})."
-        )
+        raise ValueError(f"n_resamples must be an integer >= 2, not {type(n_resamples).__name__} ({n_resamples!r}).")
     if isinstance(seed, (bool, np.bool_)) or not isinstance(seed, (int, np.integer)):
         raise ValueError(f"seed must be an integer (not bool), got {type(seed).__name__} ({seed!r}).")
 

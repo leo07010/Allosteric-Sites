@@ -884,8 +884,13 @@ def _evaluate_single_target(
             )
             resolved_fail_status = "failed_degenerate"
 
-    has_holo_ligand = bool(not is_blind and entry.holo_cif_path and entry.allosteric_ligand_comp)
     if error_message is not None or aligned_scores is None:
+        has_holo_ligand = bool(
+            not is_blind
+            and entry.holo_cif_path
+            and entry.allosteric_ligand_comp
+            and _extract_holo_ligand_in_apo_frame(entry, structure, base_dir) is not None
+        )
         return TargetEvalRecord(
             target_id=entry.target_id,
             tier=entry.tier,
@@ -1151,6 +1156,7 @@ def _evaluate_single_target(
 
 def _summarize_records(records: list[TargetEvalRecord]) -> tuple[dict[str, Any], dict[str, Any]]:
     """Compute aggregate_summary (overall/preformed/cryptic/by_archetype/by_resolution_tier) and covariate_breakdowns."""
+    run_has_native_pocket = any(r.native_pocket_max_ji_top5 is not None for r in records)
 
     def _agg(subset: list[TargetEvalRecord]) -> dict[str, Any]:
         scored = [r for r in subset if r.pr_auc is not None and r.auroc is not None]
@@ -1204,9 +1210,15 @@ def _summarize_records(records: list[TargetEvalRecord]) -> tuple[dict[str, Any],
         sym_hit_vals = [
             1.0 if r.symmetry_collapsed_top5_hit else 0.0 for r in scored if r.symmetry_collapsed_top5_hit is not None
         ]
-        nat_ji_vals = [float(r.native_pocket_max_ji_top5) for r in scored if r.native_pocket_max_ji_top5 is not None]
+        nat_ji_vals = [
+            float(r.native_pocket_max_ji_top5) if r.native_pocket_max_ji_top5 is not None else 0.0
+            for r in scored
+            if r.native_pocket_max_ji_top5 is not None or (run_has_native_pocket and r.status in FAILED_STATUSES)
+        ]
         nat_hit_vals = [
-            1.0 if r.native_pocket_top5_hit else 0.0 for r in scored if r.native_pocket_top5_hit is not None
+            1.0 if r.native_pocket_top5_hit else 0.0
+            for r in scored
+            if r.native_pocket_top5_hit is not None or (run_has_native_pocket and r.status in FAILED_STATUSES)
         ]
         n_ok = sum(1 for r in scored if r.status == "ok")
         runtimes = [float(r.runtime_sec) for r in scored]

@@ -400,13 +400,17 @@ def evaluate_top5_hits(
     dcc_hit_10a: bool | None = None
 
     ligand_instances = _normalize_holo_ligand_instances(holo_ligand_atoms)
-    if ligand_instances and centroids:
-        dcas = [float(np.linalg.norm(inst - c, axis=1).min()) for inst in ligand_instances for c in centroids]
-        dccs = [float(np.linalg.norm(inst.mean(axis=0) - c)) for inst in ligand_instances for c in centroids]
-        dca_min = min(dcas)
-        dcc_min = min(dccs)
-        dca_hit_4a = bool(dca_min <= 4.0)
-        dcc_hit_10a = bool(dcc_min <= 10.0)
+    if ligand_instances:
+        if centroids:
+            dcas = [float(np.linalg.norm(inst - c, axis=1).min()) for inst in ligand_instances for c in centroids]
+            dccs = [float(np.linalg.norm(inst.mean(axis=0) - c)) for inst in ligand_instances for c in centroids]
+            dca_min = min(dcas)
+            dcc_min = min(dccs)
+            dca_hit_4a = bool(dca_min <= 4.0)
+            dcc_hit_10a = bool(dcc_min <= 10.0)
+        else:
+            dca_hit_4a = False
+            dcc_hit_10a = False
 
     return {
         "max_ji_top5": max_ji_top5,

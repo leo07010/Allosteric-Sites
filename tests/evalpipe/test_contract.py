@@ -2406,3 +2406,20 @@ def test_distilled_comparison_models_optional_leader_and_zero_leakage_fields() -
         assert c_full["seeded_track_a_classical_leader"] == "seeded_a"
         assert c_full["seeded_track_b_classical_leader"] == "seeded_b"
         assert c_full["track_a_classical_leader"] == "unseeded_a"
+
+
+def test_premeasurement_artifact_rejects_unknown_gate_op_keys() -> None:
+    """PreMeasurementArtifact rejects unsupported keys inside canonical_gate_ops dicts."""
+    with pytest.raises(ValidationError, match="unsupported keys"):
+        PreMeasurementArtifact(
+            artifact_kind="compiled_circuit_spec",
+            unit_keys=["A:1", "A:2"],
+            canonical_gate_ops=[{"gate": "rx", "qubits": [0], "angle": 0.5}],
+        )
+
+    ok_art = PreMeasurementArtifact(
+        artifact_kind="compiled_circuit_spec",
+        unit_keys=["A:1", "A:2"],
+        canonical_gate_ops=[{"gate": "rx", "qubits": [0], "params": [0.5]}],
+    )
+    assert ok_art.canonical_gate_ops is not None and len(ok_art.canonical_gate_ops) == 1

@@ -1392,3 +1392,118 @@ def test_evaluate_solver_null_replicate_budget_validation_upfront(
             with pytest.raises(ValueError):
                 evaluate_solver(spy_bad, tier="tier1_dev", mode=mode, base_dir=ws, **bad_kw)  # type: ignore[arg-type]
             assert spy_bad.calls == 0
+
+
+def test_fixed_denominator_holo_and_native_pocket_on_failures(
+    tmp_path: Path,
+    write_mini_benchmark_workspace: Any,
+) -> None:
+    """Failed records match ok-record holo extraction parity and preserve fixed native_pocket denominators."""
+    from evalpipe.contract import TargetEvalRecord
+    from evalpipe.hygiene import build_structural_graph, load_and_clean_structure
+    from evalpipe.manifests import BenchmarkEntry
+    from evalpipe.runner import _evaluate_single_target, _summarize_records
+
+    ws, _, _, _ = write_mini_benchmark_workspace(tmp_path)
+    apo_cif = ws / "data" / "structures" / "pdb_syn1.cif"
+    structure = load_and_clean_structure(apo_cif, chains=["A"])
+    graph = build_structural_graph(structure, beta=0.5)
+
+    # 1. Missing/unextractable holo CIF on a failed target returns None (matching ok-record extraction parity)
+    entry_missing_holo = BenchmarkEntry(
+        target_id="T_MISS_HOLO",
+        tier="tier1_dev",
+        stratum="preformed",
+        archetype="compact_globular",
+        uniprot_id="P99999",
+        apo_pdb="SYN1",
+        apo_chains=["A"],
+        apo_cif_path="data/structures/pdb_syn1.cif",
+        apo_resolution_A=1.8,
+        holo_pdb="MISS",
+        holo_cif_path="data/structures/nonexistent_holo.cif",
+        allosteric_ligand_comp="LIG",
+        orthosteric_residues=[r.key for r in structure.residues[:2]],
+        allosteric_residues=[r.key for r in structure.residues[-4:]],
+        n_residues_apo=len(structure.residues),
+    )
+    rec_fail_no_holo = _evaluate_single_target(
+        entry_missing_holo,
+        structure,
+        graph,
+        None,
+        error_message="simulated crash",
+        failure_status="failed_crash",
+        elapsed_runtime_sec=0.01,
+        mode="fast",
+        seed=42,
+        base_dir=ws,
+    )
+    assert rec_fail_no_holo.dca_hit_4a is None
+    assert rec_fail_no_holo.dcc_hit_10a is None
+
+    # 2. _summarize_records penalizes failed discrete-pocket records under fixed denominator
+    def _rec(
+        tid: str,
+        *,
+        status: str = "ok",
+        stratum: str = "preformed",
+        nat_ji: float | None = None,
+        nat_hit: bool | None = None,
+        dca_hit: bool | None = False,
+        dcc_hit: bool | None = False,
+    ) -> TargetEvalRecord:
+        return TargetEvalRecord(
+            target_id=tid,
+            tier="tier1_dev",
+            stratum=stratum,
+            archetype="compact_globular",
+            apo_pdb="SYN1",
+            resolution_tier="R1",
+            b_factor_valid=True,
+            n_residues=30,
+            status=status,  # type: ignore[arg-type]
+            pr_auc=0.5 if status == "ok" else 0.0,
+            auroc=0.8 if status == "ok" else 0.5,
+            ef_5pct=2.0 if status == "ok" else 0.0,
+            ef_10pct=2.0 if status == "ok" else 0.0,
+            max_ji_top5=0.5 if status == "ok" else 0.0,
+            top5_hit=(status == "ok"),
+            native_pocket_max_ji_top5=nat_ji,
+            native_pocket_top5_hit=nat_hit,
+            dca_hit_4a=dca_hit,
+            dcc_hit_10a=dcc_hit,
+        )
+
+    disc_recs = [
+        _rec("T1", status="ok", stratum="preformed", nat_ji=0.75, nat_hit=True, dca_hit=True, dcc_hit=True),
+        _rec("T2", status="failed_crash", stratum="preformed", nat_ji=None, nat_hit=None, dca_hit=False, dcc_hit=False),
+        _rec(
+            "T3",
+            status="failed_degenerate",
+            stratum="cryptic",
+            nat_ji=None,
+            nat_hit=None,
+            dca_hit=False,
+            dcc_hit=False,
+        ),
+    ]
+    agg_disc, _ = _summarize_records(disc_recs)
+    assert agg_disc["overall"]["n_native_pocket_evaluated"] == 3
+    assert agg_disc["overall"]["mean_native_pocket_max_ji_top5"] == pytest.approx(0.25)
+    assert agg_disc["overall"]["native_pocket_top5_hit_rate"] == pytest.approx(1.0 / 3.0)
+    assert agg_disc["cryptic"]["n_native_pocket_evaluated"] == 1
+    assert agg_disc["cryptic"]["mean_native_pocket_max_ji_top5"] == pytest.approx(0.0)
+    assert agg_disc["cryptic"]["native_pocket_top5_hit_rate"] == pytest.approx(0.0)
+    assert agg_disc["overall"]["n_holo_evaluated"] == 3
+    assert agg_disc["overall"]["dca_hit_4a_rate"] == pytest.approx(1.0 / 3.0)
+
+    # Continuous solver (no record has native_pocket metrics) remains None / 0
+    cont_recs = [
+        _rec("T1", status="ok", nat_ji=None, nat_hit=None),
+        _rec("T2", status="failed_crash", nat_ji=None, nat_hit=None),
+    ]
+    agg_cont, _ = _summarize_records(cont_recs)
+    assert agg_cont["overall"]["n_native_pocket_evaluated"] == 0
+    assert agg_cont["overall"]["mean_native_pocket_max_ji_top5"] is None
+    assert agg_cont["overall"]["native_pocket_top5_hit_rate"] is None

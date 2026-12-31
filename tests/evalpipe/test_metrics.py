@@ -349,3 +349,19 @@ def test_evaluate_top5_hits_and_binary_label_input_validation() -> None:
                 with pytest.raises(ValueError):
                     metric_fn(scores, bad_labels)  # type: ignore[arg-type]
     assert not caught
+
+
+def test_evaluate_top5_hits_empty_sites_fixed_holo_denominator() -> None:
+    """Empty predicted sites on a holo-annotated target score False for DCA/DCC hits (preserving None only without holo ligand)."""
+    lig_atoms = np.array([[10.0, 0.0, 0.0], [12.0, 0.0, 0.0]], dtype=np.float64)
+    res_with_holo = evaluate_top5_hits([], ["A:1", "A:2", "A:3"], holo_ligand_atoms=lig_atoms)
+    assert res_with_holo["max_ji_top5"] == 0.0
+    assert res_with_holo["top5_hit"] is False
+    assert res_with_holo["dca_min"] is None
+    assert res_with_holo["dcc_min"] is None
+    assert res_with_holo["dca_hit_4a"] is False
+    assert res_with_holo["dcc_hit_10a"] is False
+
+    res_no_holo = evaluate_top5_hits([], ["A:1", "A:2", "A:3"], holo_ligand_atoms=None)
+    assert res_no_holo["dca_hit_4a"] is None
+    assert res_no_holo["dcc_hit_10a"] is None
