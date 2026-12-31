@@ -29,7 +29,7 @@ Every document committed under `experiments/research/` MUST follow these lightwe
    > **Target Stage:** Stage `<2..6>` | **Hypotheses:** `H1..Hk` | **Linked Reports:** [experiments/README.md](../README.md)
    ```
 2. **Strict `250 KiB (256,000 bytes)` File Cap:** Keep every committed research note strictly `<= 250 KiB (256,000 bytes)`. Store raw `evalpipe` runs, parameter grids, and large trajectory dumps strictly in gitignored `outputs/`.
-3. **Permanent Semantic Filenames:** Name files by scientific topic (e.g., `quantum_solution_roadmap.md`, `coherent_damped_allostery.md`). Never use versioned or process stems (`_v2`, `draft`, `final`, `tmp`, `backup`, `audit`, `expansion`, `hardening`, or `stage2_`).
+3. **Permanent Semantic Filenames:** Name files by scientific topic (e.g., `sheaf_quantum_allostery.md`). Never use versioned or process stems (`_v2`, `draft`, `final`, `tmp`, `backup`, `audit`, `expansion`, `hardening`, or `stage2_`).
 4. **Portable Relative Links, Privacy & Zero Process-Ticket Scars:** Use portable repo-relative links ONLY (never `file://` URIs), verify all local links resolve inside the repository root, avoid private workstation hostnames or local home paths, and avoid internal process ticket IDs.
 
 ### Enforced by Human / PR Review
@@ -64,5 +64,4 @@ experiments/research/<proposal>.md   (Status: ACTIVE_PROPOSAL -> WIP)
 
 | Document | Status | Scope & Hypotheses |
 | :--- | :---: | :--- |
-| [quantum_solution_roadmap.md](quantum_solution_roadmap.md) | `ACTIVE_PROPOSAL` | Post-`NR-009`/`NR-010` Stage 2–6 quantum & quantum-hybrid roadmap (`H1`–`H7`): Coherent Damped Allostery pivot (`FF-1b`, `R2-B`, watertight Delaunay pockets, `Gw_rSASA`/`ClDiff`/`HingeLog × ClStat`), `5A_NISQ` scalar $L_{\text{eff}}^{(K)}$ vs. `5B_Early_FTQC` LCHS/ROQAM hardware boundaries, and conditional leak-audited `H-CDQ`/`H-CMDQ` promotion gates. |
-| [coherent_damped_allostery.md](coherent_damped_allostery.md) | `ACTIVE_PROPOSAL` | Zero-parameter Coherent Damped Allostery (`CDA`) architecture & Stage 1C native `evalpipe 0.6.1 --mode full` certification SSOT for [submissions/coherent_damped_allostery/](../../submissions/coherent_damped_allostery/README.md) (`cda_gw_rsasa_blind`, `cda_cldiff_blind`, `cda_hinge_clstat_blind`, `cda_gw_rsasa_seeded`). |
+| [sheaf_quantum_allostery.md](sheaf_quantum_allostery.md) | `ACTIVE_PROPOSAL` | Four-track zero-free-parameter Sheaf–Quantum Allostery research proposal & experimental ledger for [submissions/sheaf_quantum_allostery/](../../submissions/sheaf_quantum_allostery/README.md) (`28` solvers across Track I Zero-ML sheaf/elastic/quantum core, Track II Zero-Leakage `H-CDQ` led by `sqa_af2bind_q1_seeded`, Track III `5A_NISQ` native 2-CX chiral XY + Harada MUB circuits, and Track IV 3D Shapley/UQ actionability & blind `PDB 1NKP`; falsifications logged in [`NR-011`–`NR-013`](../negative_results.md)). |

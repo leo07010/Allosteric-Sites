@@ -12,8 +12,8 @@ body:
     id: solver_name
     attributes:
       label: Proposed Solver Name & Target Path
-      description: Use a permanent scientific name (e.g., `coherent_damped_allostery` under `submissions/coherent_damped_allostery/` or `src/allostery/quantum/`).
-      placeholder: "coherent_damped_allostery (submissions/coherent_damped_allostery/)"
+      description: Use a permanent scientific name (e.g., `sheaf_quantum_allostery` under `submissions/sheaf_quantum_allostery/` or `src/allostery/quantum/`).
+      placeholder: "sheaf_quantum_allostery (submissions/sheaf_quantum_allostery/)"
     validations:
       required: true
   - type: dropdown

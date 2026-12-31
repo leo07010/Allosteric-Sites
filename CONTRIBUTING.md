@@ -15,7 +15,7 @@ make demo-eval          # Run sanity controls + SE(3) invariance check on tier1_
 make check-ci           # Run the exact GitHub Actions CI gate locally
 ```
 
-- **Quantum circuit development:** Run `uv sync --dev --extra quantum` to install optional `qiskit` and `qiskit-aer` dependencies and execute live circuit equivalence checks (`uv run pytest -v tests/allostery/test_quantum_quantum_walks.py`). GitHub Actions runs both a Python `3.11` / `3.13` matrix and a dedicated `quantum-circuit-tests` job on every push and PR.
+- **Quantum circuit development:** Run `uv sync --dev --extra quantum` to install optional `qiskit` and `qiskit-aer` dependencies and execute live circuit equivalence checks (`uv run pytest -v tests/allostery/test_quantum_quantum_walks.py submissions/sheaf_quantum_allostery/test_nisq_circuits.py`). GitHub Actions runs both a Python `3.11` / `3.13` matrix and a dedicated `quantum-circuit-tests` job on every push and PR.
 - **New solver quickstart:** See **[submissions/README.md](submissions/README.md)** for the 3-step `evalpipe init-solver` workflow, full `evalpipe` CLI reference, and cross-environment JSON exchange.
 
 ---
@@ -45,7 +45,7 @@ make check-ci           # Run the exact GitHub Actions CI gate locally
   - `src/evalpipe/<mod>.py` ↔ `tests/evalpipe/test_<mod>.py` (`21` modules, leading `_` stripped)
   - `src/allostery/<mod>.py` & `src/allostery/<paradigm>/<mod>.py` ↔ `tests/allostery/test_[<paradigm>_]<mod>.py` (`16` modules)
   - `scripts/<script>.py` ↔ `tests/scripts/test_<script>.py` (`6` modules)
-  - `submissions/<method>/solver.py` ↔ `submissions/<method>/test_solver.py` (aligned with `evalpipe init-solver`)
+  - `submissions/<method>/<mod>.py` ↔ `submissions/<method>/test_<mod>.py` (every non-`__init__` module, including `solver.py` ↔ `test_solver.py` from `evalpipe init-solver`)
 - **Structure-Free Unit Tests:** Keep default unit tests structure-free so `make check-ci` runs offline without mmCIF downloads; mark structure-dependent tests with `@pytest.mark.requires_structures`.
 
 ### 2. Day-1 Fidelity Gate & Holdout Anti-Peeking

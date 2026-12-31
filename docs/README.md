@@ -22,8 +22,7 @@ This directory contains the scientific background, biophysical theory, evaluatio
 ## Stage 2+ Collaborative Research Hub (`experiments/research/`)
 
 - **[experiments/research/README.md](../experiments/research/README.md)** — Collaborative Stage 2+ research workspace for pre-registration notes, exploratory sweeps, and prototype evaluations before promotion into `src/allostery/`.
-- **[experiments/research/quantum_solution_roadmap.md](../experiments/research/quantum_solution_roadmap.md)** — Post-`NR-009`/`NR-010` Stage 2–6 quantum & quantum-hybrid roadmap (Coherent Damped Allostery pivot, scalar $L_{\text{eff}}^{(K)}$ `5A_NISQ` vs. `5B_Early_FTQC` LCHS/ROQAM hardware boundaries, 6-tier MECE `HardwareTier` trade-offs, and promotion gates).
-- **[experiments/research/coherent_damped_allostery.md](../experiments/research/coherent_damped_allostery.md)** — Active Stage 2–3 zero-parameter Coherent Damped Allostery (`CDA`) proposal & Stage 1C native `evalpipe 0.6.1 --mode full` certification SSOT for [submissions/coherent_damped_allostery/](../submissions/coherent_damped_allostery/README.md).
+- **[experiments/research/sheaf_quantum_allostery.md](../experiments/research/sheaf_quantum_allostery.md)** — Active flagship 4-track Sheaf–Quantum Allostery research ledger (`Status: ACTIVE_PROPOSAL`) covering rigid-body-projected elastic/sheaf cores, zero-leakage `H-CDQ` fusion, shear-lock-free `5A_NISQ` chiral XY circuits with Harada MUB cutting, and 3D actionability for [submissions/sheaf_quantum_allostery/](../submissions/sheaf_quantum_allostery/README.md).
 
 ---
 

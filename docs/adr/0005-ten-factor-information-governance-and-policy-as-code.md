@@ -19,11 +19,11 @@ Repository structure, scientific single-source-of-truth (SSOT) integrity, and St
 6. **Automated Markdown-vs-JSON Numeric SSOT Parity:** Parses primary `tier1_dev` leaderboard rows (`PR-AUC`, `AUROC`, `max-JI@5`, `Top-5`) across `experiments/README.md` and all five `experiments/benchmarks/*.md` reports and asserts zero numerical discrepancies against `experiments/results/*_tier1_summary.json`.
 7. **Canonical Bibliography Integrity & 100% DOI Coverage:** Parses `docs/references.bib` to enforce balanced delimiters, ASCII keys, zero duplicate keys/fields/normalized titles, zero unescaped `&`, zero retracted entries, zero invalid `@article` + `booktitle` combinations, zero stray trailing title commas, zero pruned legacy orphan PDB keys, and `100%` DOI coverage of `docs/background/benchmark_target_catalog.md`.
 8. **Portable Markdown Links:** Rejects non-portable `file://` URIs in all `.md` files and verifies that every local relative Markdown link resolves inside the repository root to an existing path.
-9. **Strict 1-to-1 Test Mirroring:** Enforces one mirrored test module for every non-`__init__` source module across `src/evalpipe/` (`21`), `src/allostery/` (`16`), `scripts/` (`6`), and `submissions/<name>/*.py` (`test_solver.py`), with structure-dependent tests marked `@pytest.mark.requires_structures` so offline `make check-ci` runs fast and deterministically.
+9. **Strict 1-to-1 Test Mirroring:** Enforces one mirrored test module for every non-`__init__` source module across `src/evalpipe/` (`21`), `src/allostery/` (`16`), `scripts/` (`6`), and `submissions/<name>/<mod>.py` (`test_<mod>.py`), with structure-dependent tests marked `@pytest.mark.requires_structures` so offline `make check-ci` runs fast and deterministically.
 10. **Epistemic Lifecycle Tiering:** Separates repository knowledge cleanly by certification state and durability:
     - **Architectural Rationale (`docs/adr/`):** Durable ADRs capturing *why* core system invariants exist.
     - **Certified Living Benchmark Ledgers (`experiments/benchmarks/` + `experiments/results/`):** Strictly the five MECE paradigm reports (`classical_physics.md`, `traditional_ml.md`, `deep_learning.md`, `hybrid_methods.md`, `quantum.md`) governed by automated MD-vs-JSON numeric SSOT parity against schema `v4.0.0` JSONs.
-    - **Exploratory Research & Stage 2+ Roadmaps (`experiments/research/`):** Designated home for active hypotheses, architectural explorations, and Stage 2+ planning (such as [experiments/research/README.md](../../experiments/research/README.md) and [experiments/research/quantum_solution_roadmap.md](../../experiments/research/quantum_solution_roadmap.md)) without polluting certified leaderboards.
+    - **Exploratory Research & Stage 2+ Proposals (`experiments/research/`):** Designated home for active hypotheses, architectural explorations, and Stage 2+ experimental ledgers (such as [experiments/research/README.md](../../experiments/research/README.md) and [experiments/research/sheaf_quantum_allostery.md](../../experiments/research/sheaf_quantum_allostery.md)) without polluting certified leaderboards.
     - **Permanent Falsification Ledger (`experiments/negative_results.md`):** Append-only `NR-XXX` log of falsified hypotheses, scaling walls, and retired methods so negative results remain permanently visible.
 
 ## Consequences
@@ -45,5 +45,5 @@ Repository structure, scientific single-source-of-truth (SSOT) integrity, and St
 - [experiments/README.md](../../experiments/README.md)
 - [experiments/negative_results.md](../../experiments/negative_results.md)
 - [experiments/research/README.md](../../experiments/research/README.md)
-- [experiments/research/quantum_solution_roadmap.md](../../experiments/research/quantum_solution_roadmap.md)
+- [experiments/research/sheaf_quantum_allostery.md](../../experiments/research/sheaf_quantum_allostery.md)
 - [docs/references.bib](../references.bib)

@@ -126,7 +126,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          uv run pytest -v -m "not requires_structures" -W error::RuntimeWarning tests/allostery/test_quantum_quantum_walks.py | tee /tmp/pytest_quantum.log
+          uv run pytest -v -m "not requires_structures" -W error::RuntimeWarning tests/allostery/test_quantum_quantum_walks.py submissions/sheaf_quantum_allostery/test_nisq_circuits.py | tee /tmp/pytest_quantum.log
           if grep -Eq "[0-9]+ skipped" /tmp/pytest_quantum.log; then
             echo "ERROR: Expected 0 skipped Qiskit/Aer circuit equivalence tests!" >&2
             exit 1

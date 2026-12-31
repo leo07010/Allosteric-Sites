@@ -60,13 +60,14 @@ src/
 
 submissions/                  # Layer 3: Collaborator & Experimental Method Sandbox
 ├── README.md                 # 3-step quickstart, evalpipe CLI reference, native Linux setup & Track A/B/C reference
-└── _template/                # Reference solver.py + structure-free test_solver.py (via public evalpipe.testing)
+├── _template/                # Reference solver.py + structure-free test_solver.py (via public evalpipe.testing)
+└── sheaf_quantum_allostery/  # Active 4-track research package (28 solvers across Tracks I–III, Track IV 3D actionability, 9 mirrored test_*.py)
 
 experiments/                  # Layer 4: Committed Research Progress Ledger (SSOT, every file <= 250 KiB)
 ├── README.md                 # Executive 5-paradigm leaderboard, cross-platform parity gate & research hub index
 ├── benchmarks/               # 5 strictly required living paradigm reports (classical_physics, traditional_ml, deep_learning, hybrid_methods, quantum)
 ├── results/                  # 29 Pydantic-validated schema v4.0.0 panel-separated JSONs (<= 250 KiB = 256,000 bytes each)
-├── research/                 # Active Stage 2+ exploratory proposals, sweeps & quantum_solution_roadmap.md
+├── research/                 # Active Stage 2+ exploratory proposals & research ledgers (sheaf_quantum_allostery.md)
 └── negative_results.md       # Permanent falsification & negative-results ledger (append-only NR-XXX)
 
 docs/                         # Evergreen Scientific & Engineering Documentation
@@ -157,7 +158,7 @@ Every push and PR runs `make check-ci` (Python `3.11` & `3.13` plus a dedicated 
 6. **Schema `v4.0.0` Result JSON Provenance:** Enforces strict RFC-8259 JSON, panel-separated naming grammar, locked `manifest_sha256`, `schema_version == "4.0.0"`, and clean non-`-dirty` `git_commit_sha` on committed results.
 7. **Automated MD-vs-JSON Numeric SSOT Parity:** Cross-checks primary `tier1_dev` leaderboard rows in `experiments/benchmarks/*.md` and `experiments/README.md` directly against `experiments/results/*_tier1_summary.json` with zero numerical drift.
 8. **Canonical Bibliography & 100% DOI Coverage:** Validates `docs/references.bib` syntax, uniqueness, zero pruned orphan PDB keys, and 100% DOI traceability against [docs/background/benchmark_target_catalog.md](docs/background/benchmark_target_catalog.md).
-9. **Strict 1-to-1 Test Mirroring:** Mirrors all `21` `src/evalpipe/` modules, `16` `src/allostery/` modules, `6` `scripts/` modules, and every `submissions/<method>/solver.py` → `test_solver.py`.
+9. **Strict 1-to-1 Test Mirroring:** Mirrors all `21` `src/evalpipe/` modules, `16` `src/allostery/` modules, `6` `scripts/` modules, and every non-`__init__` module under `submissions/<method>/<mod>.py` → `test_<mod>.py`.
 10. **Epistemic Lifecycle Tiering:** Enforces the 5 living paradigm reports under `experiments/benchmarks/`, while cleanly permitting exploratory Stage 2+ work under `experiments/research/` and architectural rationale under `docs/adr/`.
 
 ---

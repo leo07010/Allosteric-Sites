@@ -43,7 +43,7 @@ All five mutually exclusive paradigms are evaluated through the identical zero-M
 | **Pure Quantum** (`quantum`) | Standalone quantum algorithms with explicit `HardwareTier`, `QuantumExecutionMode`, and elementary 1q/2q gate accounting (`ctqw_rin_mohtashim`; `src/allostery/quantum/`) | Establishes the peer-reviewed `5B_Early_FTQC` unitary CTQW floor with exact `R1 = R2 = R3` invariance, live Qiskit/Aer parity (`K <= 16`), and kinome transfer | [quantum.md](experiments/benchmarks/quantum.md) |
 
 - **Executive Hub & Falsification Ledger:** [experiments/README.md](experiments/README.md) · [experiments/negative_results.md](experiments/negative_results.md)
-- **Stage 2+ Active Research:** [experiments/research/README.md](experiments/research/README.md) · [quantum_solution_roadmap.md](experiments/research/quantum_solution_roadmap.md) · [coherent_damped_allostery.md](experiments/research/coherent_damped_allostery.md)
+- **Stage 2+ Active Research:** [experiments/research/README.md](experiments/research/README.md) · [sheaf_quantum_allostery.md](experiments/research/sheaf_quantum_allostery.md) · [submissions/sheaf_quantum_allostery/](submissions/sheaf_quantum_allostery/README.md)
 
 ---
 
@@ -61,14 +61,14 @@ Allosteric-Sites/
 ├── src/
 │   ├── evalpipe/          # Locked 21-module evaluation harness (evalpipe 0.6.1 / Protocol v3.5)
 │   └── allostery/         # Modular 5-paradigm library (16 modules + solver_provenance_catalog.json)
-├── submissions/           # Plug-and-play collaborator sandbox (_template/ + evalpipe init-solver)
+├── submissions/           # Collaborator & active research sandbox (_template/, sheaf_quantum_allostery/ + evalpipe init-solver)
 ├── data/
 │   ├── benchmarks/        # SHA-256 locked v1.3 5-manifest suite (89 entries) & leakage audit
 │   └── structures/        # Precomputed R1 reference biochemistry & tier1_dev biophysical atlas
 ├── docs/                  # Background, biophysical theory, protocol, ADRs (docs/adr/) & references.bib
 ├── experiments/           # SSOT ledgers (5 living reports, schema v4.0.0 <=250 KiB JSONs, research/, negative_results.md)
 ├── scripts/               # Reproducible data, benchmark orchestration & 10-Factor Policy-as-Code hygiene scripts
-└── tests/                 # CI-enforced 1-to-1 mirrored tests (evalpipe/, allostery/, scripts/) + submissions/_template/
+└── tests/                 # CI-enforced 1-to-1 mirrored tests (evalpipe/, allostery/, scripts/) + mirrored submissions/*/test_*.py
 ```
 
 ---
@@ -80,7 +80,7 @@ Allosteric-Sites/
 - **[ARCHITECTURE.md](ARCHITECTURE.md)** — Package map, AST one-way & private-API isolation, 10-Factor Policy-as-Code, and Git boundaries.
 - **[docs/adr/README.md](docs/adr/README.md)** — Architecture Decision Records documenting core scientific and engineering design choices.
 - **[docs/README.md](docs/README.md)** — Index of scientific background, biophysical theory, evaluation protocol, and [docs/references.bib](docs/references.bib).
-- **[experiments/research/quantum_solution_roadmap.md](experiments/research/quantum_solution_roadmap.md)** & **[coherent_damped_allostery.md](experiments/research/coherent_damped_allostery.md)** — Active Stage 2+ hypotheses, milestone gates, and zero-parameter Coherent Damped Allostery research proposal.
+- **[experiments/research/sheaf_quantum_allostery.md](experiments/research/sheaf_quantum_allostery.md)** & **[submissions/sheaf_quantum_allostery/README.md](submissions/sheaf_quantum_allostery/README.md)** — Active flagship 4-track Sheaf–Quantum Allostery research ledger, `H-CDQ` zero-leakage fusion, `5A_NISQ` chiral XY circuits, and 3D actionability suite.
 - **[data/DATA_MANIFEST.md](data/DATA_MANIFEST.md)** — `v1.3` manifest inventory, SHA-256 hashes, and structure hydration commands.
 - **[CHANGELOG.md](CHANGELOG.md)** — Semantic release history following Keep a Changelog 1.1.0.
 
