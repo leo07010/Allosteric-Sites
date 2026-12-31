@@ -2116,11 +2116,17 @@ def test_resolve_clean_targets_handles_none_and_unregistered_ml_solver(
         leakage_clean_targets=["T1", "T2"],
     )
     assert rb._resolve_clean_targets("custom_dl_probe", meta_with_clean, strict_l0=False) == ["T1", "T2"]
-    assert rb._resolve_clean_targets("custom_dl_probe", meta_with_clean, strict_l0=True) is None
+    with pytest.raises(ValueError, match="Strict-L0"):
+        rb._resolve_clean_targets("custom_dl_probe", meta_with_clean, strict_l0=True)
+    assert (
+        rb._resolve_clean_targets("custom_dl_probe", meta_with_clean, strict_l0=True, allow_missing_strict_l0=True)
+        is None
+    )
 
     meta_without_clean = meta_with_clean.model_copy(update={"leakage_clean_targets": None})
     assert rb._resolve_clean_targets("custom_dl_probe", meta_without_clean, strict_l0=False) is None
-    assert rb._resolve_clean_targets("custom_dl_probe", meta_without_clean, strict_l0=True) is None
+    with pytest.raises(ValueError, match="Strict-L0"):
+        rb._resolve_clean_targets("custom_dl_probe", meta_without_clean, strict_l0=True)
 
     class _CustomMLSolver:
         def __init__(self) -> None:
@@ -2180,17 +2186,13 @@ def test_resolve_clean_targets_handles_none_and_unregistered_ml_solver(
             ),
         )
 
-        cmp_out = rb.run_comparisons_stage(
-            ["deep_learning"],
-            output_dir=out_dir,
-            results_dir=res_dir,
-            classical_leader="fpocket_volume",
-        )
-        zl = cmp_out["paradigms"]["deep_learning"]["zero_leakage_l2_l3"]
-        s0 = cmp_out["paradigms"]["deep_learning"]["zero_leakage_strict_l0"]
-        assert zl[0]["solver_name"] == "custom_dl_probe"
-        assert zl[0]["n_clean"] == 2
-        assert s0[0]["n_clean"] == 0
+        with pytest.raises(ValueError, match="Strict-L0"):
+            rb.run_comparisons_stage(
+                ["deep_learning"],
+                output_dir=out_dir,
+                results_dir=res_dir,
+                classical_leader="fpocket_volume",
+            )
 
         rb.distill_compact_results(["deep_learning"], output_dir=out_dir, results_dir=res_dir)
         dl_sum = json.loads((res_dir / "deep_learning_tier1_summary.json").read_text(encoding="utf-8"))
@@ -9042,3 +9044,48 @@ def test_zero_leakage_holm_groups_seeded_track_a_and_track_b_separately(tmp_path
         assert 0.0 < ta_p1 < 0.45
         assert tb_ph == pytest.approx(tb_p1)
         assert ta_ph == pytest.approx(ta_p1)
+
+
+def test_global_holm_family_size_includes_bound_external_non_controls(tmp_path: Path) -> None:
+    """global_holm_family_size counts bound external non-control solvers while excluding sanity controls."""
+    base_m = rb.global_holm_family_size()
+    assert base_m == 42
+
+    ext_file = tmp_path / "ext_holm_probe.py"
+    ext_file.write_text(
+        "import numpy as np\n"
+        "from evalpipe.contract import AllostericSolver, SolverMetadata, SolverOutput\n"
+        "class ExtNonCtrl(AllostericSolver):\n"
+        "    metadata = SolverMetadata(\n"
+        "        solver_name='ext_holm_non_ctrl',\n"
+        "        family='ext_phys',\n"
+        "        paradigm='classical_physics',\n"
+        "        taxonomy_group='classical',\n"
+        "        track='B',\n"
+        "        uses_orthosteric_seed=False,\n"
+        "        uses_custom_graph=False,\n"
+        "        uses_external_ml=False,\n"
+        "    )\n"
+        "    def solve(self, structure, graph, orthosteric_indices=None):\n"
+        "        return SolverOutput(scores=np.zeros(len(structure.residues)))\n"
+        "class ExtSanityCtrl(AllostericSolver):\n"
+        "    metadata = SolverMetadata(\n"
+        "        solver_name='ext_holm_sanity_ctrl',\n"
+        "        family='sanity_control',\n"
+        "        paradigm='sanity_control',\n"
+        "        taxonomy_group='sanity_control',\n"
+        "        track='A',\n"
+        "        uses_orthosteric_seed=False,\n"
+        "        uses_custom_graph=False,\n"
+        "        uses_external_ml=False,\n"
+        "    )\n"
+        "    def solve(self, structure, graph, orthosteric_indices=None):\n"
+        "        return SolverOutput(scores=np.zeros(len(structure.residues)))\n",
+        encoding="utf-8",
+    )
+
+    spec_nc = f"{ext_file}:ExtNonCtrl"
+    spec_sc = f"{ext_file}:ExtSanityCtrl"
+    with rb._scoped_external_solvers([spec_nc, spec_sc]):
+        assert rb.global_holm_family_size() == base_m + 1
+    assert rb.global_holm_family_size() == base_m

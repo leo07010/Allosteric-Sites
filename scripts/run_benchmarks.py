@@ -371,8 +371,21 @@ def _normalize_solver_token(token: str, *, base_dir: Path = REPO_ROOT) -> str:
 
 
 def global_holm_family_size() -> int:
-    """Return canonical active non-control baseline family size (global Holm ``m_global``)."""
-    return total_active_solvers(include_sanity=False, include_ablations=False)
+    """Return canonical active non-control baseline family size (global Holm ``m_global``).
+
+    Includes active registry non-control solvers plus any bound external non-control
+    solvers not already present in the active registry.
+    """
+    base = total_active_solvers(include_sanity=False, include_ablations=False)
+    if not _EXTERNAL_SOLVERS:
+        return base
+    active_non_ctrl = set(list_solvers(include_sanity=False, include_ablations=False))
+    extra_non_ctrl = sum(
+        1
+        for sname, binding in _EXTERNAL_SOLVERS.items()
+        if sname not in active_non_ctrl and binding.metadata.taxonomy_group != "sanity_control"
+    )
+    return base + extra_non_ctrl
 
 
 def paradigm_dir_name(taxonomy_group: str) -> str:
@@ -668,15 +681,29 @@ def _resolve_clean_targets(
     meta: SolverMetadata,
     *,
     strict_l0: bool = False,
+    allow_missing_strict_l0: bool = False,
 ) -> list[str] | None:
-    """Resolve L2/L3 or Strict-L0 clean target IDs for ``uses_external_ml=True`` solvers."""
+    """Resolve L2/L3 or Strict-L0 clean target IDs for ``uses_external_ml=True`` solvers.
+
+    Fails closed with ``ValueError`` when ``strict_l0=True`` is requested for an
+    unregistered ``uses_external_ml=True`` solver lacking a Strict-L0 entry in
+    ``solver_provenance_catalog.json`` (unless ``allow_missing_strict_l0=True``).
+    """
     if not meta.uses_external_ml:
         return None
     table = get_tier1_strict_l0_clean_targets() if strict_l0 else get_tier1_leakage_clean_targets()
     raw = table.get(solver_name)
     if raw is not None:
         return list(raw)
-    if not strict_l0 and meta.leakage_clean_targets is not None:
+    if strict_l0:
+        if allow_missing_strict_l0:
+            return None
+        raise ValueError(
+            f"Unregistered uses_external_ml=True solver {solver_name!r} has no Strict-L0 clean-target "
+            "entry in src/allostery/data/solver_provenance_catalog.json; cannot silently collapse "
+            "Strict-L0 evaluation to an empty target subset."
+        )
+    if meta.leakage_clean_targets is not None:
         return list(meta.leakage_clean_targets)
     return None
 
@@ -3647,7 +3674,7 @@ def _build_distilled_solver_entry(
     zl_summary: dict[str, Any] | None = None
     if meta.uses_external_ml and rep.tier == LOCKED_TIER:
         l2_clean = _resolve_clean_targets(sname, meta, strict_l0=False)
-        l0_clean = _resolve_clean_targets(sname, meta, strict_l0=True)
+        l0_clean = _resolve_clean_targets(sname, meta, strict_l0=True, allow_missing_strict_l0=True)
         evaluated_ids = {r.target_id for r in rep.records}
         zl_summary = {
             "n_l2_l3_clean": (len(set(l2_clean) & evaluated_ids) if l2_clean is not None else None),

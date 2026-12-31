@@ -74,6 +74,15 @@ Enforces all non-negotiable repository invariants in CI:
   (n) Research note ``Status:`` frontmatter:
       - Requires every Markdown note under ``experiments/research/`` (excluding ``README.md``)
         to declare a valid ``Status:`` line (``ACTIVE_PROPOSAL``, ``WIP``, ``GRADUATED``, or ``FALSIFIED``)
+  (o) Provenance catalog SSOT validation:
+      - Validates ``src/allostery/data/solver_provenance_catalog.json`` against locked
+        ``data/benchmarks/tier1_dev.json`` (``Strict-L0 <= L2/L3``, zero stale target IDs)
+  (p) Cross-file results consistency:
+      - Verifies uniform ``manifest_sha256`` / provenance stamps and numeric consistency
+        across all ``experiments/results/*.json`` ledgers
+  (q) Tier-1 structural atlas alignment:
+      - Verifies ``data/structures/tier1_allostery_atlas.json`` aligns with locked
+        ``data/benchmarks/tier1_dev.json`` and ``data/benchmarks/manifest_hashes.json``
 
 Exits 0 on a clean repository, 1 with exact ``file:line`` diagnostics on any violation.
 """
@@ -82,6 +91,7 @@ from __future__ import annotations
 
 import argparse
 import ast
+import hashlib
 import json
 import re
 import subprocess
@@ -630,6 +640,7 @@ def _git_ls_files(root: Path = ROOT) -> list[str]:
         capture_output=True,
         text=True,
         check=True,
+        timeout=30,
     )
     return [p for p in proc.stdout.split("\0") if p and (root / p).exists()]
 
@@ -642,6 +653,7 @@ def _git_untracked_files(root: Path = ROOT) -> list[str]:
         capture_output=True,
         text=True,
         check=True,
+        timeout=30,
     )
     return [p for p in proc.stdout.split("\0") if p]
 
@@ -656,6 +668,7 @@ def _git_tracked_ignored_files(root: Path = ROOT) -> list[str]:
         capture_output=True,
         text=True,
         check=False,
+        timeout=30,
     )
     if proc.returncode != 0:
         return []
@@ -5917,6 +5930,452 @@ def check_research_note_frontmatter(root: Path = ROOT) -> list[str]:
     return violations
 
 
+def check_provenance_catalog_ssot(root: Path = ROOT) -> list[str]:
+    """(o) Validate ``solver_provenance_catalog.json`` against ``tier1_dev.json`` (L0 <= L2/L3, zero stale IDs)."""
+    violations: list[str] = []
+    cat_rel = "src/allostery/data/solver_provenance_catalog.json"
+    tier1_rel = "data/benchmarks/tier1_dev.json"
+    cat_path = root / cat_rel
+    tier1_path = root / tier1_rel
+    if not cat_path.is_file() or not tier1_path.is_file():
+        return violations
+
+    try:
+        cat = _loads_strict_rfc8259(cat_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        return [f"[CATALOG] {cat_rel}:1: failed to parse strict JSON ({exc})"]
+    try:
+        tier1 = _loads_strict_rfc8259(tier1_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        return [f"[CATALOG] {tier1_rel}:1: failed to parse strict JSON ({exc})"]
+
+    if not isinstance(cat, dict) or not isinstance(tier1, dict):
+        return [f"[CATALOG] {cat_rel}:1: expected JSON object in catalog and tier1_dev manifest"]
+
+    entries = tier1.get("entries")
+    if not isinstance(entries, list):
+        return [f"[CATALOG] {tier1_rel}:1: missing 'entries' list"]
+    tier1_ids = {str(e["target_id"]) for e in entries if isinstance(e, dict) and "target_id" in e}
+
+    tier1_ver = str(tier1.get("version") or "").strip()
+    cat_ver = str(cat.get("dataset_version") or "").strip()
+    if tier1_ver and cat_ver != tier1_ver:
+        violations.append(
+            f"[CATALOG] {cat_rel}:1: dataset_version={cat_ver!r} does not match tier1_dev version={tier1_ver!r}"
+        )
+
+    l2_map = cat.get("tier1_leakage_clean_targets")
+    l0_map = cat.get("tier1_strict_l0_clean_targets")
+    if not isinstance(l2_map, dict) or not isinstance(l0_map, dict):
+        violations.append(
+            f"[CATALOG] {cat_rel}:1: missing dict keys 'tier1_leakage_clean_targets' or 'tier1_strict_l0_clean_targets'"
+        )
+        return violations
+
+    l2_keys = set(l2_map.keys())
+    l0_keys = set(l0_map.keys())
+    for missing_l0 in sorted(l2_keys - l0_keys):
+        violations.append(
+            f"[CATALOG] {cat_rel}:1: solver '{missing_l0}' present in tier1_leakage_clean_targets "
+            "but missing from tier1_strict_l0_clean_targets"
+        )
+    for missing_l2 in sorted(l0_keys - l2_keys):
+        violations.append(
+            f"[CATALOG] {cat_rel}:1: solver '{missing_l2}' present in tier1_strict_l0_clean_targets "
+            "but missing from tier1_leakage_clean_targets"
+        )
+
+    for map_name, mapping in (
+        ("tier1_leakage_clean_targets", l2_map),
+        ("tier1_strict_l0_clean_targets", l0_map),
+    ):
+        for sname, tids in sorted(mapping.items()):
+            if not isinstance(tids, list):
+                violations.append(f"[CATALOG] {cat_rel}:1: {map_name}.{sname} must be a list of target IDs")
+                continue
+            seen: set[str] = set()
+            for tid in tids:
+                tid_s = str(tid)
+                if tid_s in seen:
+                    violations.append(f"[CATALOG] {cat_rel}:1: duplicate target_id '{tid_s}' in {map_name}.{sname}")
+                seen.add(tid_s)
+                if tid_s not in tier1_ids:
+                    violations.append(
+                        f"[CATALOG] {cat_rel}:1: stale/unknown target_id '{tid_s}' in {map_name}.{sname} "
+                        "(not in data/benchmarks/tier1_dev.json)"
+                    )
+
+    for sname in sorted(l2_keys & l0_keys):
+        l2_tids = l2_map[sname]
+        l0_tids = l0_map[sname]
+        if isinstance(l2_tids, list) and isinstance(l0_tids, list):
+            extra_l0 = sorted(set(str(x) for x in l0_tids) - set(str(x) for x in l2_tids))
+            if extra_l0:
+                violations.append(
+                    f"[CATALOG] {cat_rel}:1: Strict-L0 is not a subset of L2/L3 for '{sname}' "
+                    f"(extra Strict-L0 IDs: {extra_l0})"
+                )
+
+    return violations
+
+
+def check_cross_file_results_consistency(root: Path = ROOT) -> list[str]:
+    """(p) Verify cross-file numeric & provenance consistency across all ``experiments/results/*.json`` ledgers."""
+    violations: list[str] = []
+    results_dir = root / "experiments" / "results"
+    if not results_dir.is_dir():
+        return violations
+
+    json_files = sorted(results_dir.glob("*.json"))
+    if not json_files:
+        return violations
+
+    loaded: dict[str, dict[str, Any]] = {}
+    for p in json_files:
+        try:
+            obj = _loads_strict_rfc8259(p.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if isinstance(obj, dict):
+            loaded[p.name] = obj
+
+    # 1. Uniform manifest_sha256 & provenance stamps within each dataset_tier
+    tier_stamps: dict[str, tuple[str, dict[str, Any]]] = {}
+    for fname, obj in sorted(loaded.items()):
+        tier = str(obj.get("dataset_tier") or "")
+        if not tier:
+            continue
+        stamp = {
+            "manifest_sha256": obj.get("manifest_sha256"),
+            "schema_version": obj.get("schema_version"),
+            "harness_version": obj.get("harness_version"),
+            "protocol_version": obj.get("protocol_version"),
+            "dataset_version": obj.get("dataset_version"),
+        }
+        if tier not in tier_stamps:
+            tier_stamps[tier] = (fname, stamp)
+        else:
+            ref_name, ref_stamp = tier_stamps[tier]
+            for k, val in stamp.items():
+                if val != ref_stamp[k]:
+                    violations.append(
+                        f"[CROSS-JSON] experiments/results/{fname}:1: {k}={val!r} mismatches "
+                        f"{ref_name} ({ref_stamp[k]!r}) for dataset_tier={tier!r}"
+                    )
+
+    # Index per-paradigm and global tier1_dev summaries
+    summary_by_paradigm: dict[str, dict[str, dict[str, Any]]] = {}
+    all_summaries: dict[str, dict[str, Any]] = {}
+    for fname, obj in sorted(loaded.items()):
+        if not fname.endswith("_tier1_summary.json"):
+            continue
+        paradigm = fname[: -len("_tier1_summary.json")]
+        combined: dict[str, dict[str, Any]] = {}
+        for bucket in ("solvers", "ablation_solvers"):
+            sub = obj.get(bucket)
+            if isinstance(sub, dict):
+                for sname, srow in sub.items():
+                    if isinstance(srow, dict):
+                        combined[sname] = srow
+                        all_summaries[sname] = srow
+        summary_by_paradigm[paradigm] = combined
+
+    def _check_close(rel_path: str, label: str, a: Any, b: Any, tol: float = 1e-6) -> None:
+        if (
+            isinstance(a, (int, float))
+            and not isinstance(a, bool)
+            and isinstance(b, (int, float))
+            and not isinstance(b, bool)
+        ):
+            if abs(float(a) - float(b)) > tol:
+                violations.append(
+                    f"[CROSS-JSON] {rel_path}:1: {label} mismatch ({float(a):.6f} vs {float(b):.6f}, tol={tol:g})"
+                )
+
+    # 2. cross_paradigm_tier1_champions.json vs per-paradigm tier1 summaries
+    champs = loaded.get("cross_paradigm_tier1_champions.json")
+    if isinstance(champs, dict) and summary_by_paradigm:
+        champ_map = champs.get("champions")
+        if isinstance(champ_map, dict):
+            for pkey, sname in sorted(champ_map.items()):
+                psums = summary_by_paradigm.get(str(pkey), {})
+                if psums and str(sname) not in psums:
+                    violations.append(
+                        f"[CROSS-JSON] experiments/results/cross_paradigm_tier1_champions.json:1: "
+                        f"champion '{sname}' for paradigm '{pkey}' not found in {pkey}_tier1_summary.json"
+                    )
+        for pair in champs.get("pairs") or []:
+            if not isinstance(pair, dict):
+                continue
+            cmp_d = pair.get("comparison")
+            if not isinstance(cmp_d, dict):
+                continue
+            base = str(cmp_d.get("baseline_name") or "")
+            cand = str(cmp_d.get("candidate_name") or "")
+            if base in all_summaries:
+                b_sum = all_summaries[base]
+                _check_close(
+                    "experiments/results/cross_paradigm_tier1_champions.json",
+                    f"pair({cand} vs {base}).mean_pr_auc_baseline",
+                    cmp_d.get("mean_pr_auc_baseline"),
+                    b_sum.get("mean_pr_auc"),
+                )
+                _check_close(
+                    "experiments/results/cross_paradigm_tier1_champions.json",
+                    f"pair({cand} vs {base}).mean_auroc_baseline",
+                    cmp_d.get("mean_auroc_baseline"),
+                    (b_sum.get("overall") or {}).get("mean_auroc"),
+                )
+            if cand in all_summaries:
+                c_sum = all_summaries[cand]
+                _check_close(
+                    "experiments/results/cross_paradigm_tier1_champions.json",
+                    f"pair({cand} vs {base}).mean_pr_auc_candidate",
+                    cmp_d.get("mean_pr_auc_candidate"),
+                    c_sum.get("mean_pr_auc"),
+                )
+                _check_close(
+                    "experiments/results/cross_paradigm_tier1_champions.json",
+                    f"pair({cand} vs {base}).mean_auroc_candidate",
+                    cmp_d.get("mean_auroc_candidate"),
+                    (c_sum.get("overall") or {}).get("mean_auroc"),
+                )
+
+    # 3. *_tier1_ablations.json vs *_tier1_summary.json
+    for fname, obj in sorted(loaded.items()):
+        if not fname.endswith("_tier1_ablations.json"):
+            continue
+        paradigm = fname[: -len("_tier1_ablations.json")]
+        psums = summary_by_paradigm.get(paradigm, {})
+        if not psums:
+            continue
+        rel = f"experiments/results/{fname}"
+        for list_key, sum_key, target_pr_key in (
+            ("r1_to_r2_ablation", "r1_to_r2_summary", "r2_mean_pr_auc"),
+            ("r1_to_r3_ablation", "r1_to_r3_summary", "r3_mean_pr_auc"),
+        ):
+            for row in obj.get(list_key) or []:
+                if not isinstance(row, dict):
+                    continue
+                sname = str(row.get("solver_name") or "")
+                srow = psums.get(sname)
+                if srow is None:
+                    violations.append(
+                        f"[CROSS-JSON] {rel}:1: solver '{sname}' missing from {paradigm}_tier1_summary.json"
+                    )
+                    continue
+                _check_close(
+                    rel, f"{list_key}.{sname}.r1_mean_pr_auc", row.get("r1_mean_pr_auc"), srow.get("mean_pr_auc")
+                )
+                _check_close(
+                    rel,
+                    f"{list_key}.{sname}.r1_mean_auroc",
+                    row.get("r1_mean_auroc"),
+                    (srow.get("overall") or {}).get("mean_auroc"),
+                )
+                embedded = srow.get(sum_key)
+                if isinstance(embedded, dict):
+                    _check_close(
+                        rel,
+                        f"{list_key}.{sname}.{target_pr_key}",
+                        row.get(target_pr_key),
+                        embedded.get(target_pr_key),
+                    )
+
+    # 4. *_tier1_comparisons.json vs *_tier1_summary.json
+    for fname, obj in sorted(loaded.items()):
+        if not fname.endswith("_tier1_comparisons.json"):
+            continue
+        rel = f"experiments/results/{fname}"
+        n_targets = obj.get("n_targets")
+        families = obj.get("families")
+        if not isinstance(families, dict):
+            continue
+        for fk, fam in sorted(families.items()):
+            if not isinstance(fam, dict):
+                continue
+            for cmp_d in fam.get("comparisons") or []:
+                if not isinstance(cmp_d, dict):
+                    continue
+                if n_targets is not None and cmp_d.get("n_paired_targets") != n_targets:
+                    continue
+                base = str(cmp_d.get("baseline_name") or "")
+                cand = str(cmp_d.get("candidate_name") or "")
+                if base in all_summaries:
+                    _check_close(
+                        rel,
+                        f"{fk}({cand} vs {base}).mean_pr_auc_baseline",
+                        cmp_d.get("mean_pr_auc_baseline"),
+                        all_summaries[base].get("mean_pr_auc"),
+                    )
+                if cand in all_summaries:
+                    _check_close(
+                        rel,
+                        f"{fk}({cand} vs {base}).mean_pr_auc_candidate",
+                        cmp_d.get("mean_pr_auc_candidate"),
+                        all_summaries[cand].get("mean_pr_auc"),
+                    )
+
+    # 5. *_aux_rigid_specificity.json vs *_tier1_summary.json embedded specificity_summary
+    for fname, obj in sorted(loaded.items()):
+        if not fname.endswith("_aux_rigid_specificity.json"):
+            continue
+        paradigm = fname[: -len("_aux_rigid_specificity.json")]
+        psums = summary_by_paradigm.get(paradigm, {})
+        if not psums:
+            continue
+        rel = f"experiments/results/{fname}"
+        for row in obj.get("solvers") or []:
+            if not isinstance(row, dict) or row.get("status") != "ok":
+                continue
+            sname = str(row.get("solver_name") or "")
+            srow = psums.get(sname)
+            if srow is None:
+                continue
+            spec_sum = srow.get("specificity_summary")
+            if isinstance(spec_sum, dict):
+                _check_close(
+                    rel,
+                    f"{sname}.z_spatial_sep_auroc",
+                    row.get("z_spatial_sep_auroc"),
+                    spec_sum.get("z_spatial_sep_auroc"),
+                )
+                _check_close(
+                    rel,
+                    f"{sname}.size_residualized_sep_auroc",
+                    row.get("size_residualized_sep_auroc"),
+                    spec_sum.get("size_residualized_sep_auroc"),
+                )
+
+    # 6. *_tier1_leakage_comparisons.json n_clean vs *_tier1_summary.json zero_leakage_summary
+    for fname, obj in sorted(loaded.items()):
+        if not fname.endswith("_tier1_leakage_comparisons.json"):
+            continue
+        paradigm = fname[: -len("_tier1_leakage_comparisons.json")]
+        psums = summary_by_paradigm.get(paradigm, {})
+        if not psums:
+            continue
+        rel = f"experiments/results/{fname}"
+        for list_key, sum_field in (
+            ("zero_leakage_l2_l3", "n_l2_l3_clean"),
+            ("zero_leakage_strict_l0", "n_strict_l0_clean"),
+        ):
+            for row in obj.get(list_key) or []:
+                if not isinstance(row, dict) or not row.get("uses_external_ml"):
+                    continue
+                sname = str(row.get("solver_name") or "")
+                srow = psums.get(sname)
+                if srow is None:
+                    continue
+                zl_sum = srow.get("zero_leakage_summary")
+                if isinstance(zl_sum, dict) and zl_sum.get(sum_field) is not None:
+                    if row.get("n_clean") != zl_sum.get(sum_field):
+                        violations.append(
+                            f"[CROSS-JSON] {rel}:1: {list_key}.{sname}.n_clean={row.get('n_clean')} "
+                            f"mismatches {paradigm}_tier1_summary.json {sum_field}={zl_sum.get(sum_field)}"
+                        )
+
+    return violations
+
+
+def check_tier1_atlas_alignment(root: Path = ROOT) -> list[str]:
+    """(q) Verify ``data/structures/tier1_allostery_atlas.json`` aligns with locked ``tier1_dev.json``."""
+    violations: list[str] = []
+    atlas_rel = "data/structures/tier1_allostery_atlas.json"
+    tier1_rel = "data/benchmarks/tier1_dev.json"
+    hashes_rel = "data/benchmarks/manifest_hashes.json"
+    atlas_path = root / atlas_rel
+    tier1_path = root / tier1_rel
+    if not atlas_path.is_file() or not tier1_path.is_file():
+        return violations
+
+    try:
+        atlas = _loads_strict_rfc8259(atlas_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        return [f"[ATLAS] {atlas_rel}:1: failed to parse strict JSON ({exc})"]
+    try:
+        tier1_bytes = tier1_path.read_bytes()
+        tier1 = _loads_strict_rfc8259(tier1_bytes.decode("utf-8"))
+    except (OSError, ValueError) as exc:
+        return [f"[ATLAS] {tier1_rel}:1: failed to parse strict JSON ({exc})"]
+
+    if not isinstance(atlas, dict) or not isinstance(tier1, dict):
+        return [f"[ATLAS] {atlas_rel}:1: expected JSON object in atlas and tier1_dev manifest"]
+
+    entries = tier1.get("entries")
+    targets = atlas.get("targets")
+    if not isinstance(entries, list) or not isinstance(targets, list):
+        return [f"[ATLAS] {atlas_rel}:1: missing 'targets' list or tier1_dev 'entries' list"]
+
+    tier1_ids = [str(e["target_id"]) for e in entries if isinstance(e, dict) and "target_id" in e]
+    atlas_ids = [str(t["target_id"]) for t in targets if isinstance(t, dict) and "target_id" in t]
+
+    att = atlas.get("zero_leakage_attestation")
+    if not isinstance(att, dict):
+        violations.append(f"[ATLAS] {atlas_rel}:1: missing 'zero_leakage_attestation' object")
+    else:
+        if att.get("tier2_holdout_read") is not False:
+            violations.append(f"[ATLAS] {atlas_rel}:1: zero_leakage_attestation.tier2_holdout_read must be False")
+        if att.get("tier3_challenge_read") is not False:
+            violations.append(f"[ATLAS] {atlas_rel}:1: zero_leakage_attestation.tier3_challenge_read must be False")
+        if att.get("manifest_used") != tier1_rel:
+            violations.append(
+                f"[ATLAS] {atlas_rel}:1: zero_leakage_attestation.manifest_used={att.get('manifest_used')!r} "
+                f"(expected {tier1_rel!r})"
+            )
+        if att.get("n_targets") != len(tier1_ids):
+            violations.append(
+                f"[ATLAS] {atlas_rel}:1: zero_leakage_attestation.n_targets={att.get('n_targets')} "
+                f"!= tier1_dev count {len(tier1_ids)}"
+            )
+        tier1_ver = str(tier1.get("version") or "").strip()
+        if tier1_ver and str(att.get("manifest_version") or "").strip() != tier1_ver:
+            violations.append(
+                f"[ATLAS] {atlas_rel}:1: zero_leakage_attestation.manifest_version={att.get('manifest_version')!r} "
+                f"!= tier1_dev version {tier1_ver!r}"
+            )
+        actual_sha = hashlib.sha256(tier1_bytes).hexdigest()
+        att_sha = att.get("manifest_sha256")
+        if att_sha is not None and str(att_sha) != actual_sha:
+            violations.append(
+                f"[ATLAS] {atlas_rel}:1: zero_leakage_attestation.manifest_sha256={att_sha!r} "
+                f"!= tier1_dev.json SHA-256 {actual_sha!r}"
+            )
+        hashes_path = root / hashes_rel
+        if hashes_path.is_file():
+            try:
+                hashes_obj = _loads_strict_rfc8259(hashes_path.read_text(encoding="utf-8"))
+                locked_sha = hashes_obj.get(tier1_rel) if isinstance(hashes_obj, dict) else None
+                if isinstance(locked_sha, str) and locked_sha != actual_sha:
+                    violations.append(
+                        f"[ATLAS] {tier1_rel}:1: actual SHA-256 {actual_sha!r} != locked {hashes_rel} {locked_sha!r}"
+                    )
+            except (OSError, ValueError) as exc:
+                violations.append(f"[ATLAS] {hashes_rel}:1: failed to parse manifest_hashes.json ({exc})")
+
+    tier1_ver = str(tier1.get("version") or "").strip()
+    if tier1_ver and str(atlas.get("dataset_version") or "").strip() != tier1_ver:
+        violations.append(
+            f"[ATLAS] {atlas_rel}:1: dataset_version={atlas.get('dataset_version')!r} != tier1_dev version {tier1_ver!r}"
+        )
+
+    cohort = atlas.get("cohort_summary")
+    if isinstance(cohort, dict) and cohort.get("n_total") != len(tier1_ids):
+        violations.append(
+            f"[ATLAS] {atlas_rel}:1: cohort_summary.n_total={cohort.get('n_total')} != tier1_dev count {len(tier1_ids)}"
+        )
+
+    if atlas_ids != tier1_ids:
+        missing = sorted(set(tier1_ids) - set(atlas_ids))
+        extra = sorted(set(atlas_ids) - set(tier1_ids))
+        violations.append(
+            f"[ATLAS] {atlas_rel}:1: target_id mismatch vs {tier1_rel} "
+            f"(count {len(atlas_ids)} vs {len(tier1_ids)}, missing={missing}, extra={extra})"
+        )
+
+    return violations
+
+
 def run_all_checks(root: Path = ROOT, *, allow_dirty_results: bool = False) -> list[str]:
     """Run all automated 10-Factor Policy-as-Code hygiene gates and return list of violations."""
     tracked = _git_ls_files(root)
@@ -5938,6 +6397,9 @@ def run_all_checks(root: Path = ROOT, *, allow_dirty_results: bool = False) -> l
     violations.extend(check_test_mirroring(root))
     violations.extend(check_living_paradigm_reports(root))
     violations.extend(check_research_note_frontmatter(root))
+    violations.extend(check_provenance_catalog_ssot(root))
+    violations.extend(check_cross_file_results_consistency(root))
+    violations.extend(check_tier1_atlas_alignment(root))
     return violations
 
 

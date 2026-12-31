@@ -65,6 +65,7 @@ from evalpipe.hygiene import (
 )
 from evalpipe.manifests import AA3_TO_1, align_sequences_nw, entry_seq_bounds, kabsch_weighted
 from evalpipe.models import BenchmarkEntry
+from evalpipe.projection import build_surface_and_distal_mask
 from evalpipe.stats import cliffs_delta
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -1011,6 +1012,28 @@ def main(argv: list[str] | None = None) -> int:
 
         ortho_idx = [apo_struct.key_to_idx[k] for k in e["orthosteric_residues"] if k in apo_struct.key_to_idx]
         allo_idx = [apo_struct.key_to_idx[k] for k in e["allosteric_residues_distal"] if k in apo_struct.key_to_idx]
+        allo_set = set(e["allosteric_residues_distal"])
+        secondary_set = set(entry_model.known_secondary_allosteric_residues) - allo_set
+        secondary_idx = [i for i, r in enumerate(apo_struct.residues) if r.key in secondary_set]
+
+        allo_sites_idx: list[list[int]] | None = None
+        if entry_model.allosteric_sites:
+            mapped_sites = [
+                [apo_struct.key_to_idx[k] for k in site if k in apo_struct.key_to_idx]
+                for site in entry_model.allosteric_sites
+            ]
+            valid_mapped = [site for site in mapped_sites if len(site) >= 3]
+            if valid_mapped:
+                allo_sites_idx = valid_mapped
+
+        heavy_atoms_by_idx = getattr(apo_struct, "heavy_atoms_by_idx", None)
+        _, surface_mask, _ = build_surface_and_distal_mask(
+            apo_struct.ca_coords,
+            heavy_atoms_by_idx,
+            apo_struct.rsasa_array,
+            apo_struct.ca_neighbors_10a_array,
+            ortho_idx,
+        )
 
         dummy_scores = np.zeros(len(apo_struct.residues), dtype=float)
         res_keys = [r.key for r in apo_struct.residues]
@@ -1020,8 +1043,12 @@ def main(argv: list[str] | None = None) -> int:
             burial=apo_struct.ca_neighbors_10a_array,
             ortho_indices=ortho_idx,
             allo_indices=allo_idx,
+            surface_mask=surface_mask,
             ca_dmat=apo_struct.ca_dmat,
+            heavy_atoms_by_idx=heavy_atoms_by_idx,
             residue_keys=res_keys,
+            allo_sites_indices=allo_sites_idx,
+            exclude_indices=secondary_idx if secondary_idx else None,
             n_bank=20,
             n_draws=20,
             seed=42,
@@ -1030,7 +1057,7 @@ def main(argv: list[str] | None = None) -> int:
         decoy_union_idx = sorted({i for patch in bank_patches for i in patch})
         rep_decoy_patch_keys = [res_keys[i] for i in bank_patches[0]] if bank_patches else []
 
-        site_union = set(ortho_idx) | set(allo_idx)
+        site_union = set(ortho_idx) | set(allo_idx) | set(secondary_idx)
         buried_core_idx = [
             i
             for i in range(len(apo_struct.residues))

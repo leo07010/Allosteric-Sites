@@ -971,19 +971,23 @@ def fetch_uniprot_inherited_superfamilies(
     max_workers: int = 8,
     max_pdbs_per_uniprot: int = 10,
     apo_pdb_by_uniprot: dict[str, str] | None = None,
+    allow_partial: bool = False,
 ) -> dict[str, dict[str, list[str]]]:
     """Inherit domain-consistent CATH H-level and Pfam superfamilies across PDBs of each UniProt.
 
     When ``apo_pdb_by_uniprot`` is provided (or when a UniProt is a multi-domain polyprotein > 2,500 aa),
     restricts inheritance to PDBs whose UniProt residue span overlaps the target apo domain (>= 50%) so
     newly deposited PDBs inherit CATH without cross-domain viral polyprotein artifacts (e.g., SARS2 Mpro).
+    Fails closed (raising ``RuntimeError``) if any HTTP/JSON/OS error occurs unless ``allow_partial=True``.
     """
     unique_u = sorted({u.strip() for u in uniprot_ids if u and u.strip()})
     results: dict[str, dict[str, list[str]]] = {}
+    lookup_errors: list[str] = []
 
-    def _fetch_one(u: str) -> tuple[str, dict[str, list[str]]]:
+    def _fetch_one(u: str) -> tuple[str, dict[str, list[str]], list[str]]:
         caths: set[str] = set()
         pfams: set[str] = set()
+        errs: list[str] = []
         apo_hint = (apo_pdb_by_uniprot or {}).get(u, "").lower()
         try:
             with httpx.Client(timeout=20.0, follow_redirects=True) as client:
@@ -991,6 +995,8 @@ def fetch_uniprot_inherited_superfamilies(
                 recs: list[dict[str, Any]] = []
                 if r.status_code == 200:
                     recs = r.json().get(u) or []
+                elif r.status_code != 404:
+                    errs.append(f"best_structures({u}): HTTP {r.status_code}")
                 # Determine target UniProt span if apo_hint is present in best_structures
                 target_span: tuple[int, int] | None = None
                 if apo_hint and recs:
@@ -1036,8 +1042,10 @@ def fetch_uniprot_inherited_superfamilies(
                                     str(m.get("chain_id") or "") in target_chains for m in maps
                                 ):
                                     caths.add(str(cid))
-                    except Exception:
-                        pass
+                        elif cr.status_code != 404:
+                            errs.append(f"cath({u}/{pid}): HTTP {cr.status_code}")
+                    except (httpx.HTTPError, ValueError, OSError) as exc:
+                        errs.append(f"cath({u}/{pid}): {type(exc).__name__}: {exc}")
                     try:
                         pr = client.get(f"https://www.ebi.ac.uk/pdbe/api/mappings/pfam/{pid}")
                         if pr.status_code == 200:
@@ -1048,8 +1056,10 @@ def fetch_uniprot_inherited_superfamilies(
                                     str(m.get("chain_id") or "") in target_chains for m in maps
                                 ):
                                     pfams.add(str(pf))
-                    except Exception:
-                        pass
+                        elif pr.status_code != 404:
+                            errs.append(f"pfam({u}/{pid}): HTTP {pr.status_code}")
+                    except (httpx.HTTPError, ValueError, OSError) as exc:
+                        errs.append(f"pfam({u}/{pid}): {type(exc).__name__}: {exc}")
                     if caths and pfams:
                         break
 
@@ -1064,15 +1074,28 @@ def fetch_uniprot_inherited_superfamilies(
                                 for xref in ud.get("uniProtKBCrossReferences") or []:
                                     if xref.get("database") == "Pfam" and xref.get("id"):
                                         pfams.add(str(xref["id"]))
-                    except Exception:
-                        pass
-        except Exception:
-            pass
-        return u, {"caths": sorted(caths), "pfams": sorted(pfams)}
+                        elif ur.status_code != 404:
+                            errs.append(f"uniprot({u}): HTTP {ur.status_code}")
+                    except (httpx.HTTPError, ValueError, OSError) as exc:
+                        errs.append(f"uniprot({u}): {type(exc).__name__}: {exc}")
+        except (httpx.HTTPError, ValueError, OSError) as exc:
+            errs.append(f"best_structures({u}): {type(exc).__name__}: {exc}")
+        return u, {"caths": sorted(caths), "pfams": sorted(pfams)}, errs
 
     with ThreadPoolExecutor(max_workers=max_workers) as ex:
-        for u, data in ex.map(_fetch_one, unique_u):
+        for u, data, errs in ex.map(_fetch_one, unique_u):
             results[u] = data
+            if errs:
+                lookup_errors.extend(errs)
+                for msg in errs:
+                    print(f"Warning: superfamily inheritance lookup failed: {msg}", file=sys.stderr)
+
+    if lookup_errors and not allow_partial:
+        preview = "; ".join(lookup_errors[:5])
+        raise RuntimeError(
+            f"Superfamily inheritance lookup encountered {len(lookup_errors)} error(s) "
+            f"(pass allow_partial=True to permit partial results): {preview}"
+        )
     return results
 
 
@@ -4117,6 +4140,7 @@ def compute_secondary_allosteric_residues(
     *,
     holo_search_dirs: tuple[Path, ...] = (STRUCT_DIR,),
     max_holos_per_target: int = 8,
+    allow_partial: bool = False,
 ) -> list[str]:
     """Gate 8: Symmetrized LIGYSIS-style multi-holo aggregation of secondary allosteric residues."""
     u = cand["uniprot_id"]
@@ -4130,6 +4154,7 @@ def compute_secondary_allosteric_residues(
     apo_parsed = parse_cif_full(apo_path, chains=apo_chains)
     apo_atoms = apo_parsed["res_atoms"]
     sec_res: set[str] = set()
+    mapping_errors: list[str] = []
     checked = 0
     for hpdb, hlig in other_holos:
         if (
@@ -4179,8 +4204,16 @@ def compute_secondary_allosteric_residues(
             jacc = len(mset & primary_set) / max(1, len(mset | primary_set))
             if jacc < 0.30:
                 sec_res.update(mset - primary_set)
-        except Exception:
+        except (OSError, ValueError, KeyError, RuntimeError) as exc:
+            msg = f"secondary-site mapping failed for {cand.get('target_id', u)} holo {hpdb}/{hlig} ({hpath.name}): {type(exc).__name__}: {exc}"
+            mapping_errors.append(msg)
+            print(f"Warning: {msg}", file=sys.stderr)
             continue
+    if mapping_errors and not allow_partial:
+        raise RuntimeError(
+            f"Secondary-site masking encountered {len(mapping_errors)} error(s) for {cand.get('target_id', u)} "
+            f"(pass allow_partial=True to permit partial masking): {'; '.join(mapping_errors[:5])}"
+        )
     return sorted(sec_res, key=lambda k: _parse_res_key(k) or (k, 0, ""))
 
 

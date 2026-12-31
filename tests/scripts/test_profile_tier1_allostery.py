@@ -515,3 +515,171 @@ def test_committed_atlas_orthosteric_and_allosteric_comparisons_match_targets_wi
         assert ortho_comp[const_metric]["mwu_p"] == pytest.approx(1.0)
         assert ortho_comp[const_metric]["bh_fdr_q"] == pytest.approx(1.0)
     assert len([k for k, v in ortho_comp.items() if v.get("mwu_p") is not None]) == 39
+
+
+def test_control2a_propagates_oligomer_sites_surface_mask_heavy_atoms_and_excludes_secondary_sites(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """Profiler passes allo_sites_indices, surface_mask, heavy_atoms_by_idx, and excludes secondary sites."""
+    manifest_path = tmp_path / "tier1_dev.json"
+    out_json = tmp_path / "atlas_out.json"
+    # 10-residue synthetic homodimer: ortho A:1, primary sites [A:2,A:3,A:4] and [B:2,B:3,B:4],
+    # secondary allosteric residues A:5 (buried) and A:6 (surface), plus background A:7..A:8.
+    keys = ["A:1", "A:2", "A:3", "A:4", "B:2", "B:3", "B:4", "A:5", "A:6", "A:7", "A:8"]
+    manifest_path.write_text(
+        json.dumps(
+            {
+                "version": "1.3",
+                "tier": "tier1_dev",
+                "entries": [
+                    {
+                        "target_id": "SYN_DIMER",
+                        "tier": "tier1_dev",
+                        "stratum": "preformed",
+                        "archetype": "obligate_dimer_ppi",
+                        "modulator_class": "synthetic_drug_like",
+                        "homolog_cluster": "C_SYN",
+                        "uniprot_id": "P99999",
+                        "apo_pdb": "1SYN",
+                        "apo_chains": ["A", "B"],
+                        "apo_cif_path": "fake_apo.cif",
+                        "apo_resolution_A": 1.8,
+                        "holo_pdb": "2SYN",
+                        "holo_chains": ["A", "B"],
+                        "holo_cif_path": "fake_holo.cif",
+                        "holo_resolution_A": 1.8,
+                        "allosteric_ligand_comp": "LIG",
+                        "n_residues_apo": len(keys),
+                        "pocket_rmsd_A": 0.6,
+                        "orthosteric_residues": ["A:1"],
+                        "allosteric_residues": ["A:2", "A:3", "A:4", "B:2", "B:3", "B:4"],
+                        "allosteric_residues_distal": ["A:2", "A:3", "A:4", "B:2", "B:3", "B:4"],
+                        "allosteric_sites": [["A:2", "A:3", "A:4"], ["B:2", "B:3", "B:4"]],
+                        "known_secondary_allosteric_residues": ["A:5", "A:6", "A:2"],
+                    },
+                    {
+                        "target_id": "SYN_CRY",
+                        "tier": "tier1_dev",
+                        "stratum": "cryptic",
+                        "archetype": "cryptic_rearranged",
+                        "modulator_class": "synthetic_drug_like",
+                        "homolog_cluster": "C_SYN2",
+                        "uniprot_id": "P99998",
+                        "apo_pdb": "1CRY",
+                        "apo_chains": ["A"],
+                        "apo_cif_path": "fake_apo.cif",
+                        "apo_resolution_A": 1.8,
+                        "holo_pdb": "2CRY",
+                        "holo_chains": ["A"],
+                        "holo_cif_path": "fake_holo.cif",
+                        "holo_resolution_A": 1.8,
+                        "allosteric_ligand_comp": "LIG",
+                        "n_residues_apo": len(keys),
+                        "pocket_rmsd_A": 2.5,
+                        "orthosteric_residues": ["A:1"],
+                        "allosteric_residues": ["A:2", "A:3", "A:4"],
+                        "allosteric_residues_distal": ["A:2", "A:3", "A:4"],
+                        "allosteric_sites": [["A:2", "A:3", "A:4"]],
+                        "known_secondary_allosteric_residues": [],
+                    },
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    n = len(keys)
+    coords = np.column_stack([np.arange(n, dtype=np.float64) * 5.0, np.zeros(n), np.zeros(n)])
+    dmat = np.linalg.norm(coords[:, None, :] - coords[None, :, :], axis=-1)
+    heavy = [[("CA", "C", coords[i])] for i in range(n)]
+    rsasa = np.array([0.4, 0.3, 0.3, 0.3, 0.3, 0.3, 0.3, 0.02, 0.45, 0.03, 0.50], dtype=np.float64)
+    dummy_struct = SimpleNamespace(
+        residues=[SimpleNamespace(key=k) for k in keys],
+        key_to_idx={k: i for i, k in enumerate(keys)},
+        ca_coords=coords,
+        ca_neighbors_10a_array=np.full(n, 4, dtype=np.int32),
+        ca_dmat=dmat,
+        heavy_atoms_by_idx=heavy,
+        rsasa_array=rsasa,
+        resolution_tier=SimpleNamespace(value="R1"),
+        b_factor_valid=True,
+        method="X-RAY DIFFRACTION",
+    )
+
+    captured_ctrl2a_calls: list[dict[str, object]] = []
+    captured_region_indices: list[list[int]] = []
+
+    def _fake_ctrl2a(**kwargs: object) -> dict[str, object]:
+        captured_ctrl2a_calls.append(dict(kwargs))
+        return {
+            "bank_patches": [[9, 10]],
+            "n_bank_patches": 1,
+            "tolerance_level_used": "exact",
+            "target_burial": 4.0,
+            "target_dist_to_ortho_A": 15.0,
+        }
+
+    def _fake_region_metrics(indices: list[int], *args: object, **kwargs: object) -> dict[str, object]:
+        captured_region_indices.append(list(indices))
+        return {"alphafold_plddt": None}
+
+    monkeypatch.setattr(pta, "TIER1_MANIFEST", manifest_path)
+    monkeypatch.setattr(pta, "OUTPUT_JSON", out_json)
+    monkeypatch.setattr(pta, "load_and_clean_structure", lambda *a, **k: dummy_struct)
+    monkeypatch.setattr(pta, "build_structural_graph", lambda *a, **k: object())
+    monkeypatch.setattr(pta, "negative_control_2a_matched_surface_patches", _fake_ctrl2a)
+    monkeypatch.setattr(pta, "_classify_residue_bonds", lambda *a, **k: {})
+    monkeypatch.setattr(pta, "_compute_contact_order_and_frustration", lambda *a, **k: {})
+    monkeypatch.setattr(pta, "_compute_kirchhoff_and_coupling", lambda *a, **k: {})
+    monkeypatch.setattr(
+        pta,
+        "_compute_apo_holo_remodeling",
+        lambda *a, **k: {"global_ca_rmsd_A": 0.5, "n_matched_residues": n},
+    )
+    monkeypatch.setattr(pta, "_region_metrics", _fake_region_metrics)
+
+    rc = pta.main(["--offline", "--output", str(out_json)])
+    assert rc == 0
+
+    dimer_kwargs = captured_ctrl2a_calls[0]
+    # Oligomer single-site patch sizes propagated (not unioned 6-res patch)
+    assert dimer_kwargs["allo_sites_indices"] == [[1, 2, 3], [4, 5, 6]]
+    assert dimer_kwargs["heavy_atoms_by_idx"] is heavy
+    assert isinstance(dimer_kwargs["surface_mask"], np.ndarray)
+    assert dimer_kwargs["surface_mask"].shape == (n,)
+    # Secondary allosteric sites excluded (A:5 -> 7, A:6 -> 8), primary overlap A:2 -> 1 preserved
+    assert dimer_kwargs["exclude_indices"] == [7, 8]
+
+    # First target region calls order: allosteric_distal, orthosteric, control2a_decoys, buried_core, background
+    buried_core_idx = captured_region_indices[3]
+    bg_idx = captured_region_indices[4]
+    assert 7 not in buried_core_idx and 8 not in buried_core_idx
+    assert 7 not in bg_idx and 8 not in bg_idx
+    assert buried_core_idx == [9]
+    assert bg_idx == [9, 10]
+
+
+def test_committed_atlas_control2a_strict_matching_and_secondary_site_purity() -> None:
+    """Committed atlas reflects single-site oligomer Control 2A matching and secondary-site exclusion."""
+    atlas = json.loads((ROOT / "data" / "structures" / "tier1_allostery_atlas.json").read_text(encoding="utf-8"))
+    tier1 = json.loads((ROOT / "data" / "benchmarks" / "tier1_dev.json").read_text(encoding="utf-8"))
+    sec_by_tid = {
+        e["target_id"]: set(e.get("known_secondary_allosteric_residues") or []) - set(e["allosteric_residues_distal"])
+        for e in tier1["entries"]
+    }
+    tol_counts = atlas["cohort_summary"]["control2a_tolerance_counts"]
+    strict_n = (
+        tol_counts.get("exact", 0)
+        + tol_counts.get("dist_strict_overlap_rel", 0)
+        + tol_counts.get("dist_strict_burial_rel", 0)
+    )
+    assert strict_n == 21
+    for t in atlas["targets"]:
+        sec = sec_by_tid[t["target_id"]]
+        rep_patch = set(t["control2a_meta"]["representative_decoy_patch_residues"])
+        assert not (rep_patch & sec), f"Secondary allosteric leakage in {t['target_id']}: {rep_patch & sec}"
+
+    all27 = atlas["group_comparisons"]["all_n27"]
+    assert all27["allo_vs_control2a_decoys"]["bond_propensity"]["wilcoxon_p"] > 0.05
+    assert all27["allo_vs_background"]["bond_propensity"]["wilcoxon_p"] < 1e-6

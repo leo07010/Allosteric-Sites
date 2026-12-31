@@ -6,6 +6,7 @@ import json
 import subprocess
 from pathlib import Path
 
+import pytest
 import repo_hygiene_check as rhc
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -2880,3 +2881,152 @@ def test_results_dir_rejects_stray_non_json_and_verifies_hash_on_unknown_dataset
     assert ".DS_Store" not in joined
     assert "dataset_tier='unrecognized_panel'" in joined
     assert "manifest_sha256" in joined
+
+
+def test_git_helpers_pass_explicit_subprocess_timeout(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """All git ls-files helpers enforce an explicit subprocess timeout."""
+    seen_timeouts: list[object] = []
+
+    class _Proc:
+        returncode = 0
+        stdout = ""
+
+    def _fake_run(*args: object, **kwargs: object) -> _Proc:
+        seen_timeouts.append(kwargs.get("timeout"))
+        return _Proc()
+
+    (tmp_path / ".git").mkdir()
+    monkeypatch.setattr(rhc.subprocess, "run", _fake_run)
+    rhc._git_ls_files(tmp_path)
+    rhc._git_untracked_files(tmp_path)
+    rhc._git_tracked_ignored_files(tmp_path)
+
+    assert seen_timeouts == [30, 30, 30]
+
+
+def test_provenance_catalog_ssot_validates_l0_subset_and_stale_ids(tmp_path: Path) -> None:
+    """check_provenance_catalog_ssot passes on real repo and catches stale IDs and L0 not-subset-of L2/L3."""
+    assert rhc.check_provenance_catalog_ssot(ROOT) == []
+
+    (tmp_path / "data" / "benchmarks").mkdir(parents=True)
+    (tmp_path / "src" / "allostery" / "data").mkdir(parents=True)
+    (tmp_path / "data" / "benchmarks" / "tier1_dev.json").write_text(
+        json.dumps({"version": "1.3", "entries": [{"target_id": "T1"}, {"target_id": "T2"}]}),
+        encoding="utf-8",
+    )
+    (tmp_path / "src" / "allostery" / "data" / "solver_provenance_catalog.json").write_text(
+        json.dumps(
+            {
+                "schema_version": "1.0.0",
+                "dataset_version": "1.3",
+                "tier1_leakage_clean_targets": {"s_a": ["T1"], "s_only_l2": ["T1"]},
+                "tier1_strict_l0_clean_targets": {"s_a": ["T1", "T2", "STALE_ID"]},
+            }
+        ),
+        encoding="utf-8",
+    )
+    viols = rhc.check_provenance_catalog_ssot(tmp_path)
+    joined = "\n".join(viols)
+    assert "STALE_ID" in joined
+    assert "Strict-L0 is not a subset of L2/L3" in joined
+    assert "s_only_l2" in joined
+
+
+def test_cross_file_results_consistency_passes_real_repo_and_catches_drift(tmp_path: Path) -> None:
+    """check_cross_file_results_consistency passes on 29 real JSONs and flags cross-ledger numeric drift."""
+    assert rhc.check_cross_file_results_consistency(ROOT) == []
+
+    res_dir = tmp_path / "experiments" / "results"
+    res_dir.mkdir(parents=True)
+    base_meta = {
+        "schema_version": "4.0.0",
+        "harness_version": "0.6.1",
+        "protocol_version": "3.5",
+        "dataset_version": "1.3",
+        "dataset_tier": "tier1_dev",
+        "manifest_sha256": "a" * 64,
+    }
+    (res_dir / "classical_tier1_summary.json").write_text(
+        json.dumps(
+            {
+                **base_meta,
+                "solvers": {
+                    "pykvfinder": {
+                        "mean_pr_auc": 0.147185,
+                        "overall": {"mean_auroc": 0.703948},
+                        "r1_to_r2_summary": {"r2_mean_pr_auc": 0.08},
+                    }
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    (res_dir / "classical_tier1_ablations.json").write_text(
+        json.dumps(
+            {
+                **base_meta,
+                "manifest_sha256": "b" * 64,
+                "r1_to_r2_ablation": [
+                    {
+                        "solver_name": "pykvfinder",
+                        "r1_mean_pr_auc": 0.25,
+                        "r1_mean_auroc": 0.703948,
+                        "r2_mean_pr_auc": 0.08,
+                    }
+                ],
+                "r1_to_r3_ablation": [],
+            }
+        ),
+        encoding="utf-8",
+    )
+    (res_dir / "cross_paradigm_tier1_champions.json").write_text(
+        json.dumps(
+            {
+                **base_meta,
+                "champions": {"classical": "missing_solver"},
+                "pairs": [],
+            }
+        ),
+        encoding="utf-8",
+    )
+    viols = rhc.check_cross_file_results_consistency(tmp_path)
+    joined = "\n".join(viols)
+    assert "manifest_sha256" in joined
+    assert "r1_mean_pr_auc mismatch" in joined
+    assert "missing_solver" in joined
+
+
+def test_tier1_atlas_alignment_passes_real_repo_and_catches_mismatch(tmp_path: Path) -> None:
+    """check_tier1_atlas_alignment validates target count, IDs, attestation flags, and tier1 SHA-256."""
+    assert rhc.check_tier1_atlas_alignment(ROOT) == []
+
+    (tmp_path / "data" / "benchmarks").mkdir(parents=True)
+    (tmp_path / "data" / "structures").mkdir(parents=True)
+    tier1_bytes = json.dumps({"version": "1.3", "entries": [{"target_id": "T1"}, {"target_id": "T2"}]}).encode("utf-8")
+    (tmp_path / "data" / "benchmarks" / "tier1_dev.json").write_bytes(tier1_bytes)
+    (tmp_path / "data" / "benchmarks" / "manifest_hashes.json").write_text(
+        json.dumps({"data/benchmarks/tier1_dev.json": "0" * 64}),
+        encoding="utf-8",
+    )
+    (tmp_path / "data" / "structures" / "tier1_allostery_atlas.json").write_text(
+        json.dumps(
+            {
+                "dataset_version": "1.3",
+                "zero_leakage_attestation": {
+                    "manifest_used": "data/benchmarks/tier1_dev.json",
+                    "manifest_version": "1.3",
+                    "n_targets": 1,
+                    "tier2_holdout_read": True,
+                    "tier3_challenge_read": False,
+                },
+                "cohort_summary": {"n_total": 1},
+                "targets": [{"target_id": "T1"}],
+            }
+        ),
+        encoding="utf-8",
+    )
+    viols = rhc.check_tier1_atlas_alignment(tmp_path)
+    joined = "\n".join(viols)
+    assert "tier2_holdout_read must be False" in joined
+    assert "target_id mismatch" in joined
+    assert "actual SHA-256" in joined

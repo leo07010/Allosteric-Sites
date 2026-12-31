@@ -1641,3 +1641,85 @@ def test_lock_plan_raises_runtime_error_and_preserve_tier2_audits_disk_manifest(
         )
     assert "DISK_T2_ENTRY" in audited_tids
     assert "PLAN_T2_ENTRY" not in audited_tids
+
+
+def test_fetch_uniprot_inherited_superfamilies_fails_closed_on_http_error(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Superfamily inheritance fails closed with RuntimeError on transport/HTTP errors unless allow_partial=True."""
+    import httpx
+
+    class _FailingClient:
+        def __init__(self, *args: object, **kwargs: object) -> None:
+            pass
+
+        def __enter__(self) -> _FailingClient:
+            return self
+
+        def __exit__(self, *args: object) -> None:
+            return None
+
+        def get(self, url: str) -> object:
+            raise httpx.ConnectError("simulated outage")
+
+    monkeypatch.setattr(bm.httpx, "Client", _FailingClient)
+
+    with pytest.raises(RuntimeError, match="Superfamily inheritance lookup encountered"):
+        bm.fetch_uniprot_inherited_superfamilies(["P12345"], max_workers=1)
+    err = capsys.readouterr().err
+    assert "best_structures(P12345)" in err
+
+    partial = bm.fetch_uniprot_inherited_superfamilies(["P12345"], max_workers=1, allow_partial=True)
+    assert partial == {"P12345": {"caths": [], "pfams": []}}
+    assert "best_structures(P12345)" in capsys.readouterr().err
+
+
+def test_compute_secondary_allosteric_residues_fails_closed_and_logs_on_corrupt_holo(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Secondary-site masking logs explicit errors and fails closed unless allow_partial=True."""
+    apo_path = tmp_path / "pdb_00001aaa.cif"
+    holo_path = tmp_path / "pdb_00002bbb.cif"
+    apo_path.write_text("x" * 1200, encoding="utf-8")
+    holo_path.write_text("x" * 1200, encoding="utf-8")
+
+    cand = {
+        "target_id": "1AAA_1BBB_DRG",
+        "uniprot_id": "P12345",
+        "apo_chains": ["A"],
+        "holo_pdb": "1BBB",
+        "allosteric_ligand_comp": "DRG",
+        "allosteric_residues": ["A:50", "A:51"],
+        "orthosteric_residues": ["A:10", "A:11"],
+    }
+    asd_holos = {"P12345": [("1BBB", "DRG"), ("2BBB", "ALT")]}
+
+    def _fake_parse(path: Path, chains: object = None) -> dict[str, object]:
+        if path == holo_path:
+            raise ValueError("corrupt mmCIF header")
+        return {"res_atoms": {}, "all_protein_chains": ["A"], "hetatms": []}
+
+    monkeypatch.setattr(bm, "parse_cif_full", _fake_parse)
+    monkeypatch.setattr(bm, "check_ligand_purity", lambda lig: (True, "ok"))
+
+    with pytest.raises(RuntimeError, match="Secondary-site masking encountered 1 error"):
+        bm.compute_secondary_allosteric_residues(
+            cand,
+            apo_path,
+            asd_holos,
+            holo_search_dirs=(tmp_path,),
+        )
+    assert "2BBB/ALT" in capsys.readouterr().err
+
+    partial = bm.compute_secondary_allosteric_residues(
+        cand,
+        apo_path,
+        asd_holos,
+        holo_search_dirs=(tmp_path,),
+        allow_partial=True,
+    )
+    assert partial == []
+    assert "2BBB/ALT" in capsys.readouterr().err
