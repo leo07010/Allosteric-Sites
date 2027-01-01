@@ -29,6 +29,8 @@ def test_normalize_aa3_standard_and_modified() -> None:
     assert normalize_aa3("ala") == "ALA"
     assert normalize_aa3("MSE") == "MET"
     assert normalize_aa3("PTR") == "TYR"
+    assert normalize_aa3("SEP") == "SER"
+    assert normalize_aa3("TPO") == "THR"
 
 
 def test_extract_watertight_cavities_r3_pure_and_projection() -> None:
@@ -49,10 +51,29 @@ def test_extract_watertight_cavities_r3_pure_and_projection() -> None:
         bar_chi=0.5,
         a_geom=0.25,
         a_bal=0.4,
-        b_unit=np.zeros(60, dtype=np.float64),
     )
     proj = project_cavity_scores_sqrt_share([dummy], np.array([2.0]), 20)
     assert proj.shape == (20,)
     assert np.isclose(proj[1], 2.0 * np.sqrt(12.0 / 16.0))
     assert np.isclose(proj[3], 2.0 * np.sqrt(4.0 / 16.0))
     assert proj[0] == 0.0
+
+
+def test_extract_watertight_cavities_coplanar_qz_safe() -> None:
+    """Nearly coplanar 3D coordinates trigger Qhull Qz infinity vertices and must not raise IndexError."""
+    n = 48
+    struct_r3, _, _ = build_synthetic_test_structure(n_residues=n, resolution_tier=ResolutionTier.R3)
+    rng = np.random.default_rng(19)
+    xs = np.linspace(0.0, 12.0, n)
+    ys = 2.0 * np.sin(np.linspace(0.0, 4.0, n))
+    zs = rng.uniform(-1e-13, 1e-13, size=n)
+    coplanar_ca = np.stack([xs, ys, zs], axis=1)
+    dmat = np.linalg.norm(coplanar_ca[:, None, :] - coplanar_ca[None, :, :], axis=-1)
+    coplanar = dataclasses.replace(
+        struct_r3,
+        ca_coords=coplanar_ca,
+        cb_coords=coplanar_ca.copy(),
+        ca_dmat=dmat,
+    )
+    cavs = extract_watertight_cavities(coplanar)
+    assert isinstance(cavs, list)

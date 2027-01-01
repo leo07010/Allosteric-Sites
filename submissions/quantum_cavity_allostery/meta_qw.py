@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import math
 import os
+import warnings
 from pathlib import Path
 from typing import Any
 
@@ -28,7 +29,7 @@ except ImportError:  # pragma: no cover
     nn = None  # type: ignore[assignment]
 
 _BaseModule: type = nn.Module if nn is not None else object
-_AI1_CACHE: dict[str, Any] = {}
+_AI1_CACHE: dict[tuple[str, int, int], Any] = {}
 
 
 def resolve_ai1_checkpoint_path() -> Path:
@@ -48,11 +49,19 @@ def default_linear_schedule_np(
     gamma_base: float = 0.60,
     beta_base: float = 0.35,
 ) -> tuple[np.ndarray, np.ndarray]:
-    """Analytical linear-ramp baseline schedule matching ``MPNNMetaQWController`` residual base."""
+    """Trained residual base linear schedule used inside ``MPNNMetaQWController.forward``."""
     steps = np.arange(p_steps, dtype=np.float64)
     frac = (steps + 0.5) / float(p_steps)
     gammas = gamma_base * (0.45 + 0.90 * frac)
     betas = beta_base * (1.25 - 0.85 * frac)
+    return gammas, betas
+
+
+def analytical_linear_schedule_np(p_steps: int) -> tuple[np.ndarray, np.ndarray]:
+    """Exact analytical linear ramp matching ``_evolve_hypercube_qw_exact`` for offline fallback."""
+    s_grid = np.linspace(0.5 / p_steps, 1.0 - 0.5 / p_steps, p_steps, dtype=np.float64)
+    gammas = 0.25 + 1.15 * s_grid
+    betas = 0.80 * (1.0 - 0.72 * s_grid)
     return gammas, betas
 
 
@@ -251,19 +260,29 @@ class MPNNMetaQWController(_BaseModule):
         return gammas, betas
 
 
-def predict_ai1_meta_schedule(
+def predict_ai1_meta_schedule_with_status(
     e_all: np.ndarray,
     k_bits: int,
     *,
     p_steps: int = 8,
     g_flank: np.ndarray | None = None,
-) -> tuple[np.ndarray, np.ndarray]:
-    """Predict target-specific ``(gammas, betas)`` in float64 (deterministic fallback in offline CI)."""
+    warn_on_fallback: bool = True,
+) -> tuple[np.ndarray, np.ndarray, bool]:
+    """Predict target-specific ``(gammas, betas, loaded)`` in float64 with explicit fallback telemetry."""
     ckpt_path = resolve_ai1_checkpoint_path()
     if torch is None or not ckpt_path.is_file():
-        return default_linear_schedule_np(p_steps)
+        if warn_on_fallback:
+            reason = "PyTorch is unavailable" if torch is None else f"checkpoint not found at {ckpt_path}"
+            warnings.warn(
+                f"AI-1 Meta-QW falling back to analytical linear ramp ({reason}).",
+                UserWarning,
+                stacklevel=2,
+            )
+        g_fb, b_fb = analytical_linear_schedule_np(p_steps)
+        return g_fb, b_fb, False
 
-    key = f"ai1::{ckpt_path}"
+    st = ckpt_path.stat()
+    key = (str(ckpt_path.resolve()), int(st.st_mtime_ns), int(st.st_size))
     if key not in _AI1_CACHE:
         dev = torch.device("cuda" if torch.cuda.is_available() else "cpu")
         state = torch.load(ckpt_path, map_location=dev, weights_only=True)
@@ -279,14 +298,30 @@ def predict_ai1_meta_schedule(
         e_t = torch.tensor(e_np, device=dev, dtype=torch.float64)
         u_t = torch.tensor(u_np, device=dev, dtype=torch.float64)
         g_t, b_t = model(x_t, e_t, u_t, p_steps=p_steps)
-        return g_t.detach().cpu().numpy().astype(np.float64), b_t.detach().cpu().numpy().astype(np.float64)
+        return g_t.detach().cpu().numpy().astype(np.float64), b_t.detach().cpu().numpy().astype(np.float64), True
+
+
+def predict_ai1_meta_schedule(
+    e_all: np.ndarray,
+    k_bits: int,
+    *,
+    p_steps: int = 8,
+    g_flank: np.ndarray | None = None,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Predict target-specific ``(gammas, betas)`` in float64 (deterministic fallback in offline CI)."""
+    gammas, betas, _ = predict_ai1_meta_schedule_with_status(
+        e_all, k_bits, p_steps=p_steps, g_flank=g_flank, warn_on_fallback=True
+    )
+    return gammas, betas
 
 
 __all__ = [
     "MPNNLayer",
     "MPNNMetaQWController",
+    "analytical_linear_schedule_np",
     "build_spin_graph_features_np",
     "default_linear_schedule_np",
     "predict_ai1_meta_schedule",
+    "predict_ai1_meta_schedule_with_status",
     "resolve_ai1_checkpoint_path",
 ]

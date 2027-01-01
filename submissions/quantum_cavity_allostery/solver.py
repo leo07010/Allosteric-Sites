@@ -1,22 +1,28 @@
 """Quantum-Walk Dynamic Cavity Allostery Solvers (`submissions/quantum_cavity_allostery`).
 
-Exports 4 strictly SE(3)- and residue-permutation-invariant (<= 1e-12), R1/R2/R3-native
+Exports 7 strictly SE(3)- and residue-permutation-invariant (<= 1e-12), R1/R2/R3-native
 (``r3_policy="native_ca"``) allosteric site discovery solvers adhering to
 ``evalpipe.contract.AllostericSolver`` (evalpipe 0.6.1 / Protocol v3.5):
 
-  1. ``QuantumCavityBackboneSolver``    (``qca_qw_backbone``,    ``H-CQ``,  zero-ML):
-     Watertight Delaunay cavity extraction (R1/R2/R3) + damped Kirchhoff distal mechanical
-     coupling + 12-qubit backbone hypercube quantum walk + deterministic covalent-preserving
-     3D coordinate push-open and post-opening Delaunay cavity re-scan (``Delta A_opened``).
-  2. ``QuantumCavityCoupledSolver``     (``qca_qw_coupled``,     ``H-CQ``,  zero-ML):
-     Watertight Delaunay cavity extraction (R1/R2/R3) + damped Kirchhoff distal mechanical
-     coupling + 14-qubit coupled (8-mode x <=6 gatekeeper) hypercube quantum walk +
-     deterministic 3D push-open & outward gatekeeper clearing + post-opening Delaunay re-scan.
-  3. ``QuantumCavityAI3CoupledSolver``  (``qca_qw_ai3_coupled``, ``H-CDQ``, Strict-L0):
-     Watertight Delaunay (R1/R2/R3) x Strict-L0 multi-resolution O(3)-equivariant GVP-GNN
-     + GNN-aimed 14-qubit coupled quantum walk + deterministic 3D push-open & re-scan.
-  4. ``QuantumCavityStaticAI3Solver``   (``qca_static_ai3``,     ``H-CD``,  Strict-L0):
-     Strict ablation control identical to ``qca_qw_ai3_coupled`` without dynamic quantum push-open.
+  1. ``QuantumCavityBackboneSolver``       (``qca_qw_backbone``,     ``H-CQ``,  zero-ML, 12q p=12):
+     Watertight Delaunay cavities (R1/R2/R3) + damped Kirchhoff distal mechanical coupling +
+     degree-bounded sparse 2-local 12-qubit backbone hypercube QW (E<=24, max_deg=4) +
+     covalent-preserving 3D push-open & post-opening Delaunay re-scan (``Delta A_opened``).
+  2. ``QuantumCavityCoupledSolver``        (``qca_qw_coupled``,      ``H-CQ``,  zero-ML, 14q p=12):
+     Same foundation with Stein-Lemma 2-local 14-qubit coupled (8-mode x <=6 gatekeeper) QW
+     (E<=36, max_deg=6) + coordinated outward gatekeeper clearing & cavity re-scan.
+  3. ``QuantumCavityAI1BackboneSolver``    (``qca_ai1_qw_backbone``, ``H-CDQ``, 5A_NISQ, 12q p=8):
+     Unsupervised MPNN Meta-QW schedule controller compressing the sparse 12q backbone QW
+     by 33% to ``p=8`` (<=384 CX, Vizing ``depth_2q <= 80``, ``5A_NISQ``).
+  4. ``QuantumCavityAI1CoupledSolver``     (``qca_ai1_qw_coupled``,  ``H-CDQ``, 14q p=8):
+     Unsupervised MPNN Meta-QW optimizing the sparse 2-local 14q coupled QW at ``p=8`` (<=576 CX).
+  5. ``QuantumCavityAI3CoupledSolver``     (``qca_qw_ai3_coupled``,  ``H-CDQ``, 14q p=12):
+     Watertight Delaunay (R1/R2/R3) x multi-resolution O(3)-equivariant GVP-GNN prior
+     (AlloBench-548 L2/L3-clean + 5-mer < 0.08 screened) + sparse 2-local 14q coupled QW push-open.
+  6. ``QuantumCavityAI1AI3CoupledSolver``  (``qca_ai1_ai3_coupled``, ``H-CDQ``, 14q p=8):
+     Combined AI-1 schedule compression (``p=8``) + AI-3 GVP-GNN prior + sparse 2-local 14q QW.
+  7. ``QuantumCavityStaticAI3Solver``      (``qca_static_ai3``,      ``H-CD``,  classical):
+     Strict static ablation control identical to ``qca_qw_ai3_coupled`` without dynamic push-open.
 """
 
 from __future__ import annotations
@@ -24,6 +30,7 @@ from __future__ import annotations
 import math
 import sys
 import time
+import warnings
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
@@ -31,7 +38,7 @@ from typing import Any
 import numpy as np
 from scipy.linalg import eigh
 
-from evalpipe.contract import SolverMetadata, SolverOutput
+from evalpipe.contract import LivenessMode, SolverMetadata, SolverOutput
 from evalpipe.hygiene import CleanedStructure, GraphBundle
 from evalpipe.models import ResolutionTier
 
@@ -39,7 +46,7 @@ if not __package__:
     _sub_root = str(Path(__file__).resolve().parent.parent)
     if _sub_root not in sys.path:
         sys.path.insert(0, _sub_root)
-    from quantum_cavity_allostery.meta_qw import predict_ai1_meta_schedule
+    from quantum_cavity_allostery.meta_qw import predict_ai1_meta_schedule_with_status
     from quantum_cavity_allostery.multires_gnn import (
         GVPAlloMultiResNet,
         compute_ca_only_local_vectors,
@@ -49,10 +56,11 @@ if not __package__:
     from quantum_cavity_allostery.pocket_cavity import (
         CavityEntity,
         extract_watertight_cavities,
+        normalize_aa3,
         project_cavity_scores_sqrt_share,
     )
 else:
-    from .meta_qw import predict_ai1_meta_schedule
+    from .meta_qw import predict_ai1_meta_schedule_with_status
     from .multires_gnn import (
         GVPAlloMultiResNet,
         compute_ca_only_local_vectors,
@@ -62,6 +70,7 @@ else:
     from .pocket_cavity import (
         CavityEntity,
         extract_watertight_cavities,
+        normalize_aa3,
         project_cavity_scores_sqrt_share,
     )
 
@@ -74,7 +83,47 @@ _BULKY_AA: frozenset[str] = frozenset(
     {"TYR", "TRP", "PHE", "HIS", "ARG", "LYS", "MET", "LEU", "ILE", "GLN", "GLU", "ASN", "ASP"}
 )
 _BACKBONE_SET: frozenset[str] = frozenset({"N", "CA", "C", "O", "OXT"})
-_MODEL_CACHE: dict[str, Any] = {}
+_MODEL_CACHE: dict[tuple[str, int, int], Any] = {}
+
+# Exact tier1_dev v1.3 targets verified L2/L3-clean (exact UniProt + apo/holo PDB ID) and
+# 5-mer overlap < 0.08 screened during AlloBench-548 AI-3 training (full <30% seq-ID / <0.50 TM
+# Strict-L0 homology audit pending).
+_TIER1_DEV_L2L3_CLEAN_TARGETS: tuple[str, ...] = (
+    "1SUG_1T49_892",
+    "1XTT_1VST_GTP",
+    "2HIG_6QU3_JJ5",
+    "4AVA_4AVB_CMP",
+    "9SHM_4PCU_SAM",
+    "1YH2_5NGZ_2BG",
+    "2BTZ_6LIL_EGX",
+    "2QXF_3HL8_BBP",
+    "3ZCD_3ZOU_6H6",
+    "6Y2E_7AGA_LZE",
+    "1VQQ_6Q9N_QLN",
+    "1NB4_2DXS_JTP",
+    "4F91_5URJ_8LS",
+    "8EMS_1EXV_700",
+    "7PZR_7A8P_R4Q",
+    "9FSK_9FSJ_TJQ",
+    "3V55_7AK1_RJH",
+    "4M5X_5N9R_8RN",
+    "1YGY_3DC2_SER",
+    "1NH7_1NH8_HIS",
+    "5DTI_1N5M_GMN",
+    "7PND_7POQ_7WK",
+    "1E2X_1H9G_COA",
+    "9XYJ_9XYH_A1CRQ",
+    "1WCF_5KDF_6RU",
+    "1YFE_1FUQ_SIF",
+    "5IL2_9RS1_A1JI8",
+)
+
+
+def _default_qw_liveness_mode() -> LivenessMode:
+    """Use ``gpu_simulator`` only when CUDA is active; otherwise keep CPU watchdog stall detection enabled."""
+    if torch is not None and torch.cuda.is_available():
+        return "gpu_simulator"
+    return "cpu_progress"
 
 
 # ==============================================================================
@@ -135,6 +184,11 @@ def _canonicalize_structure_r3_safe(
         cb_c = ca_c.copy()
         rsasa_c = np.zeros(n, dtype=np.float64)
         z_b_c = np.zeros(n, dtype=np.float64)
+    elif structure.resolution_tier == ResolutionTier.R2:
+        heavy_c = [[] for _ in range(n)]
+        cb_c = np.asarray(structure.cb_coords, dtype=np.float64)[order]
+        rsasa_c = np.asarray(structure.rsasa_array, dtype=np.float64)[order]
+        z_b_c = np.asarray(structure.z_b_array, dtype=np.float64)[order]
     else:
         heavy_c = [structure.heavy_atoms_by_idx[i] for i in idx_list]
         cb_c = np.asarray(structure.cb_coords, dtype=np.float64)[order]
@@ -174,7 +228,8 @@ def _extract_canonical_geometry(structure: CleanedStructure) -> dict[str, Any]:
 
     residues_c = [structure.residues[int(i)] for i in order]
     chains_c = [r.chain for r in residues_c]
-    comps_c = [r.comp.strip().upper() for r in residues_c]
+    auth_seq_ids_c = np.asarray([int(r.auth_seq_id) for r in residues_c], dtype=np.int64)
+    comps_c = [normalize_aa3(r.comp) for r in residues_c]
     ca_c = np.asarray(structure.ca_coords, dtype=np.float64)[order]
 
     tier = structure.resolution_tier
@@ -219,6 +274,7 @@ def _extract_canonical_geometry(structure: CleanedStructure) -> dict[str, Any]:
         "order": order,
         "inv_order": inv_order,
         "chains": chains_c,
+        "auth_seq_ids": auth_seq_ids_c,
         "comps": comps_c,
         "ca": ca_c,
         "cb": cb_c,
@@ -359,6 +415,7 @@ def _select_candidate_pocket_centers(
 def _compute_global_mechanical_coupling(
     ca: np.ndarray,
     chains: list[str],
+    auth_seq_ids: np.ndarray,
     dmat_ca: np.ndarray,
     pockets: list[CavityEntity],
 ) -> tuple[np.ndarray, np.ndarray]:
@@ -368,10 +425,17 @@ def _compute_global_mechanical_coupling(
         return np.ones(len(pockets), dtype=np.float64), np.zeros((n, n), dtype=np.float64)
 
     w = np.where((dmat_ca > 1e-6) & (dmat_ca <= 13.0), np.exp(-((dmat_ca / 7.5) ** 2)), 0.0)
+    bond_12 = np.zeros(max(n - 1, 0), dtype=bool)
     for i in range(n - 1):
-        if chains[i] == chains[i + 1] and dmat_ca[i, i + 1] <= 4.8:
+        if (
+            chains[i] == chains[i + 1]
+            and abs(int(auth_seq_ids[i + 1]) - int(auth_seq_ids[i])) <= 1
+            and dmat_ca[i, i + 1] <= 4.8
+        ):
+            bond_12[i] = True
             w[i, i + 1] = w[i + 1, i] = max(w[i, i + 1], 10.0)
-        if i + 2 < n and chains[i] == chains[i + 2] and dmat_ca[i, i + 2] <= 8.2:
+    for i in range(n - 2):
+        if bond_12[i] and bond_12[i + 1] and dmat_ca[i, i + 2] <= 8.2:
             w[i, i + 2] = w[i + 2, i] = max(w[i, i + 2], 3.5)
     np.fill_diagonal(w, 0.0)
 
@@ -422,12 +486,107 @@ def _compute_global_mechanical_coupling(
     return p_mech, cmat
 
 
+def _local_covalent_topology(
+    loc_idx: np.ndarray,
+    chains_all: list[str],
+    auth_seq_all: np.ndarray,
+    dmat_ca_all: np.ndarray,
+    dmat_loc: np.ndarray,
+    *,
+    d12_range: tuple[float, float],
+    d13_range: tuple[float, float],
+    max_step_A: float = 4.8,
+) -> tuple[list[tuple[int, int, float]], list[tuple[int, int, float]], np.ndarray]:
+    """Build true polymer-sequence 1-2/1-3 pairs and non-bonded mask on a distance-sorted patch."""
+    m = int(loc_idx.shape[0])
+    n_all = len(chains_all)
+    canon_to_loc = {int(g): li for li, g in enumerate(loc_idx.tolist())}
+
+    def _is_phys_link(a: int, b: int) -> bool:
+        return (
+            0 <= a < n_all
+            and 0 <= b < n_all
+            and chains_all[a] == chains_all[b]
+            and abs(int(auth_seq_all[b]) - int(auth_seq_all[a])) <= 1
+            and float(dmat_ca_all[a, b]) <= max_step_A
+        )
+
+    pairs_12: list[tuple[int, int, float]] = []
+    pairs_13: list[tuple[int, int, float]] = []
+    nb_mask = np.ones((m, m), dtype=bool)
+    np.fill_diagonal(nb_mask, False)
+
+    d12_min, d12_max = d12_range
+    d13_min, d13_max = d13_range
+
+    for li, g in enumerate(loc_idx.tolist()):
+        g1 = g + 1
+        has_link_1 = _is_phys_link(g, g1)
+        if has_link_1 and g1 in canon_to_loc:
+            lj = canon_to_loc[g1]
+            nb_mask[li, lj] = nb_mask[lj, li] = False
+            d12 = float(dmat_loc[li, lj])
+            if d12_min <= d12 <= d12_max:
+                pairs_12.append((li, lj, d12))
+        g2 = g + 2
+        if has_link_1 and _is_phys_link(g1, g2) and g2 in canon_to_loc:
+            lk = canon_to_loc[g2]
+            nb_mask[li, lk] = nb_mask[lk, li] = False
+            d13 = float(dmat_loc[li, lk])
+            if d13_min <= d13 <= d13_max:
+                pairs_13.append((li, lk, d13))
+
+    return pairs_12, pairs_13, nb_mask
+
+
+def _sparsify_2body_couplings(
+    j_mat: np.ndarray,
+    *,
+    max_2q_edges: int,
+    max_degree: int,
+) -> tuple[np.ndarray, int, int]:
+    """Deterministically prune symmetric 2-body coupling matrix with edge and degree ceilings.
+
+    Uses canonical tie-breaking ``(-round(abs(w), 10), u, v)`` so sparsification is strictly
+    SE(3)- and permutation-invariant and guarantees Vizing edge-coloring depth
+    ``<= 2 * (max_degree + 1) * p_steps``.
+    """
+    k = int(j_mat.shape[0])
+    j_sym = 0.5 * (j_mat + j_mat.T)
+    np.fill_diagonal(j_sym, 0.0)
+    cands: list[tuple[float, int, int, float]] = []
+    for u in range(k):
+        for v in range(u + 1, k):
+            val = float(j_sym[u, v])
+            if abs(val) > 1e-12:
+                cands.append((-round(abs(val), 10), u, v, val))
+    cands.sort(key=lambda item: (item[0], item[1], item[2]))
+
+    j_sp = np.zeros((k, k), dtype=np.float64)
+    deg = np.zeros(k, dtype=np.int64)
+    kept = 0
+    for _, u, v, val in cands:
+        if kept >= max_2q_edges:
+            break
+        if deg[u] < max_degree and deg[v] < max_degree:
+            j_sp[u, v] = val
+            j_sp[v, u] = val
+            deg[u] += 1
+            deg[v] += 1
+            kept += 1
+    max_deg_used = int(np.max(deg)) if k > 0 else 0
+    return j_sp, kept, max_deg_used
+
+
 def _build_local_3d_anm(
     ca_loc: np.ndarray,
-    chains_loc: list[str],
+    loc_idx: np.ndarray,
+    chains_all: list[str],
+    auth_seq_all: np.ndarray,
+    dmat_ca_all: np.ndarray,
     d_center_loc: np.ndarray,
 ) -> tuple[np.ndarray, np.ndarray]:
-    """Build smooth Hinsen-like + 1-2/1-3 covalent 3D ANM Hessian on a local cavity patch."""
+    """Build smooth Hinsen-like + polymer-sequence 1-2/1-3 covalent 3D ANM Hessian on a local patch."""
     m = ca_loc.shape[0]
     if m < 4:
         return np.ones(1, dtype=np.float64), np.zeros((1, m, 3), dtype=np.float64)
@@ -435,11 +594,20 @@ def _build_local_3d_anm(
     diff = ca_loc[:, None, :] - ca_loc[None, :, :]
     dmat = np.linalg.norm(diff, axis=-1)
     k_mat = np.where((dmat > 1e-6) & (dmat <= 13.5), np.exp(-((dmat / 7.5) ** 2)), 0.0)
-    for i in range(m - 1):
-        if chains_loc[i] == chains_loc[i + 1] and dmat[i, i + 1] <= 4.8:
-            k_mat[i, i + 1] = k_mat[i + 1, i] = max(k_mat[i, i + 1], 12.0)
-        if i + 2 < m and chains_loc[i] == chains_loc[i + 2] and dmat[i, i + 2] <= 8.2:
-            k_mat[i, i + 2] = k_mat[i + 2, i] = max(k_mat[i, i + 2], 4.0)
+    pairs_12, pairs_13, _ = _local_covalent_topology(
+        loc_idx,
+        chains_all,
+        auth_seq_all,
+        dmat_ca_all,
+        dmat,
+        d12_range=(0.0, 4.8),
+        d13_range=(0.0, 8.2),
+        max_step_A=4.8,
+    )
+    for i, j, _ in pairs_12:
+        k_mat[i, j] = k_mat[j, i] = max(k_mat[i, j], 12.0)
+    for i, j, _ in pairs_13:
+        k_mat[i, j] = k_mat[j, i] = max(k_mat[i, j], 4.0)
 
     w_c = 1.0 + 1e-3 * np.exp(-d_center_loc / 10.0)
     k_mat = k_mat * np.sqrt(w_c[:, None] * w_c[None, :])
@@ -563,29 +731,34 @@ def _evolve_hypercube_qw_exact(
 def _covalent_relax_local(
     ca_init: np.ndarray,
     ca_pushed: np.ndarray,
-    chains_loc: list[str],
+    loc_idx: np.ndarray,
+    chains_all: list[str],
+    auth_seq_all: np.ndarray,
+    dmat_ca_all: np.ndarray,
     *,
     n_iters: int = 15,
 ) -> np.ndarray:
-    """Strictly SE(3)-equivariant deterministic covalent-bond and steric-clash relaxation."""
+    """Strictly SE(3)-equivariant deterministic covalent-bond and steric-clash relaxation.
+
+    Uses true polymer-sequence 1-2/1-3 topology on distance-sorted patches, damped contractive
+    gains (``k12=0.20, k13=0.08, knb=0.15``), and per-residue radial L2 step clipping (``0.5 A``).
+    """
     x = ca_pushed.copy()
     m = x.shape[0]
     if m < 3:
         return x
 
     d0 = np.linalg.norm(ca_init[:, None, :] - ca_init[None, :, :], axis=-1)
-    pairs_12: list[tuple[int, int, float]] = []
-    pairs_13: list[tuple[int, int, float]] = []
-    for i in range(m - 1):
-        if chains_loc[i] == chains_loc[i + 1] and 2.5 <= d0[i, i + 1] <= 4.6:
-            pairs_12.append((i, i + 1, float(d0[i, i + 1])))
-        if i + 2 < m and chains_loc[i] == chains_loc[i + 2] and 4.2 <= d0[i, i + 2] <= 8.0:
-            pairs_13.append((i, i + 2, float(d0[i, i + 2])))
-
-    idx_arr = np.arange(m)
-    ch_arr = np.asarray(chains_loc)
-    nb_mask = (ch_arr[:, None] != ch_arr[None, :]) | (np.abs(idx_arr[:, None] - idx_arr[None, :]) >= 3)
-    np.fill_diagonal(nb_mask, False)
+    pairs_12, pairs_13, nb_mask = _local_covalent_topology(
+        loc_idx,
+        chains_all,
+        auth_seq_all,
+        dmat_ca_all,
+        d0,
+        d12_range=(2.5, 4.6),
+        d13_range=(4.2, 8.0),
+        max_step_A=4.8,
+    )
 
     for _ in range(n_iters):
         disp = np.zeros_like(x)
@@ -593,23 +766,26 @@ def _covalent_relax_local(
             v = x[j] - x[i]
             d = float(np.linalg.norm(v))
             if d > 1e-8:
-                corr = 0.45 * (d - l0) * (v / d)
+                corr = 0.20 * (d - l0) * (v / d)
                 disp[i] += corr
                 disp[j] -= corr
         for i, j, l0 in pairs_13:
             v = x[j] - x[i]
             d = float(np.linalg.norm(v))
             if d > 1e-8 and abs(d - l0) > 0.25:
-                corr = 0.20 * (d - l0) * (v / d)
+                corr = 0.08 * (d - l0) * (v / d)
                 disp[i] += corr
                 disp[j] -= corr
         diff = x[:, None, :] - x[None, :, :]
         dmat = np.linalg.norm(diff, axis=-1)
         clash = nb_mask & (dmat < 3.6) & (dmat > 1e-6)
         if np.any(clash):
-            push_mag = np.where(clash, 0.30 * (3.6 - dmat) / np.maximum(dmat, 1e-6), 0.0)
+            push_mag = np.where(clash, 0.15 * (3.6 - dmat) / np.maximum(dmat, 1e-6), 0.0)
             disp += np.einsum("ij,ijd->id", push_mag, diff)
         disp += 0.08 * (ca_init - x)
+        # Strictly SO(3)-equivariant radial L2 norm clipping (never coordinate-wise).
+        disp_norm = np.linalg.norm(disp, axis=1, keepdims=True)
+        disp = np.where(disp_norm > 0.5, disp * (0.5 / np.maximum(disp_norm, 1e-12)), disp)
         x = x + disp
     return x
 
@@ -623,12 +799,14 @@ def _run_dynamic_push_and_rescan(
     use_ai1: bool = False,
     p_steps: int = 12,
     push_amp_A: float = 1.65,
-) -> tuple[np.ndarray, np.ndarray, np.ndarray, float]:
-    """Push open a candidate cavity via hypercube QW + covalent relaxation, then re-scan Delta A."""
+    warn_ai1_fallback: bool = True,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, float, bool, int, int]:
+    """Push open a candidate cavity via sparse 2-local hypercube QW + covalent relaxation, then re-scan Delta A."""
     n = geom["n"]
     dmat = geom["dmat_ca"]
     ca = geom["ca"]
     chains = geom["chains"]
+    auth_seq_ids = geom["auth_seq_ids"]
     comps = geom["comps"]
     gate_vecs = geom["gate_vecs"]
     tier = struct_c.resolution_tier
@@ -638,10 +816,17 @@ def _run_dynamic_push_and_rescan(
     m_loc = min(64, n)
     loc_idx = np.asarray(loc_order[:m_loc], dtype=np.int64)
     if m_loc < 6:
-        return loc_idx, np.zeros(m_loc, dtype=np.float64), np.zeros((m_loc, m_loc), dtype=np.float64), 0.0
+        return (
+            loc_idx,
+            np.zeros(m_loc, dtype=np.float64),
+            np.zeros((m_loc, m_loc), dtype=np.float64),
+            0.0,
+            False,
+            0,
+            0,
+        )
 
     ca_loc = ca[loc_idx].copy()
-    chains_loc = [chains[int(i)] for i in loc_idx]
     d_c_loc = d_c[loc_idx]
 
     core_mask = d_c_loc <= 9.5
@@ -652,7 +837,7 @@ def _run_dynamic_push_and_rescan(
     out_hat = ca_loc - c_cent[None, :]
     out_hat /= np.maximum(np.linalg.norm(out_hat, axis=1, keepdims=True), 1e-8)
 
-    lam, modes = _build_local_3d_anm(ca_loc, chains_loc, d_c_loc)
+    lam, modes = _build_local_3d_anm(ca_loc, loc_idx, chains, auth_seq_ids, dmat, d_c_loc)
     core_amp = np.sum(modes[:, core_mask, :] ** 2, axis=(1, 2)) / np.maximum(lam, 1e-4)
     m_avail = len(lam)
 
@@ -678,6 +863,9 @@ def _run_dynamic_push_and_rescan(
 
     gk_loc: list[int] = []
     p_rot = np.zeros(0, dtype=np.float64)
+    ai1_loaded = False
+    n_2q_edges_used = 0
+    max_deg_used = 0
 
     if quantum_mode == "coupled":
         g_cands: list[tuple[float, int]] = []
@@ -698,20 +886,42 @@ def _run_dynamic_push_and_rescan(
         bits = np.stack([(idx_s >> b) & 1 for b in range(k_tot)], axis=1)
         s_mode = np.where(bits[:, :k_mode] == 1, 1.0, -1.0)
         b_rot = bits[:, k_mode:].astype(np.float64)
+        z_bits = np.where(bits == 1, -1.0, 1.0)
 
-        e_mode = -(s_mode @ m_out) + 0.35 * np.einsum("sk,kl,sl->s", s_mode, g_flank, s_mode)
-        e_coup = np.zeros(n_states, dtype=np.float64)
+        # Exact Stein-Lemma variance-scaled 2-local Pauli-Z Hamiltonian (0 ancillas, PR #4 aligned).
+        h_vec = np.zeros(k_tot, dtype=np.float64)
+        j_mat = np.zeros((k_tot, k_tot), dtype=np.float64)
+        h_vec[:k_mode] = m_out
+        j_mat[:k_mode, :k_mode] = 0.70 * g_flank
+
         for j_idx, li in enumerate(gk_loc):
-            syn = s_mode @ proj[:, li]
-            e_coup -= 0.65 * b_rot[:, j_idx] * (0.4 + np.tanh(syn))
+            p_col = proj[:, li]
+            sigma_sq = float(np.sum(p_col * p_col))
+            alpha_j = 1.0 / math.sqrt(1.0 + sigma_sq)
+            q_rot = k_mode + j_idx
+            h_vec[q_rot] += 0.08
+            h_vec[:k_mode] += 0.325 * alpha_j * p_col
+            j_mr = -0.325 * alpha_j * p_col
+            j_mat[:k_mode, q_rot] = j_mr
+            j_mat[q_rot, :k_mode] = j_mr
+
         for a in range(k_rot):
             for b_i in range(a + 1, k_rot):
                 dab = float(np.linalg.norm(ca_loc[gk_loc[a]] - ca_loc[gk_loc[b_i]]))
                 if dab < 6.8:
-                    e_coup += 0.30 * b_rot[:, a] * b_rot[:, b_i]
-        e_tot = e_mode + e_coup + 0.10 * np.sum(b_rot, axis=1)
+                    qa = k_mode + a
+                    qb = k_mode + b_i
+                    h_vec[qa] -= 0.075
+                    h_vec[qb] -= 0.075
+                    j_mat[qa, qb] = 0.075
+                    j_mat[qb, qa] = 0.075
+
+        j_sp, n_2q_edges_used, max_deg_used = _sparsify_2body_couplings(j_mat, max_2q_edges=36, max_degree=6)
+        e_tot = (z_bits @ h_vec) + 0.5 * np.einsum("sk,kl,sl->s", z_bits, j_sp, z_bits)
         if use_ai1:
-            g_pred, b_pred = predict_ai1_meta_schedule(e_tot, k_tot, p_steps=p_steps)
+            g_pred, b_pred, ai1_loaded = predict_ai1_meta_schedule_with_status(
+                e_tot, k_tot, p_steps=p_steps, warn_on_fallback=warn_ai1_fallback
+            )
             probs = _evolve_hypercube_qw_exact(e_tot, k_tot, p_steps=p_steps, gammas=g_pred, betas=b_pred)
         else:
             probs = _evolve_hypercube_qw_exact(e_tot, k_tot, p_steps=p_steps)
@@ -721,9 +931,12 @@ def _run_dynamic_push_and_rescan(
         n_states = 1 << k_tot
         idx_s = np.arange(n_states, dtype=np.int64)
         s_mode = np.stack([np.where(((idx_s >> b) & 1) == 1, 1.0, -1.0) for b in range(k_mode)], axis=1)
-        e_tot = -(s_mode @ m_out) + 0.35 * np.einsum("sk,kl,sl->s", s_mode, g_flank, s_mode)
+        g_flank_sp, n_2q_edges_used, max_deg_used = _sparsify_2body_couplings(g_flank, max_2q_edges=24, max_degree=4)
+        e_tot = -(s_mode @ m_out) + 0.35 * np.einsum("sk,kl,sl->s", s_mode, g_flank_sp, s_mode)
         if use_ai1:
-            g_pred, b_pred = predict_ai1_meta_schedule(e_tot, k_tot, p_steps=p_steps, g_flank=g_flank)
+            g_pred, b_pred, ai1_loaded = predict_ai1_meta_schedule_with_status(
+                e_tot, k_tot, p_steps=p_steps, g_flank=g_flank_sp, warn_on_fallback=warn_ai1_fallback
+            )
             probs = _evolve_hypercube_qw_exact(e_tot, k_tot, p_steps=p_steps, gammas=g_pred, betas=b_pred)
         else:
             probs = _evolve_hypercube_qw_exact(e_tot, k_tot, p_steps=p_steps)
@@ -739,7 +952,7 @@ def _run_dynamic_push_and_rescan(
         d_vec = out_hat * (0.65 * push_amp_A) * env_loc
 
     ca_pushed = ca_loc + d_vec
-    ca_relaxed = _covalent_relax_local(ca_loc, ca_pushed, chains_loc, n_iters=15)
+    ca_relaxed = _covalent_relax_local(ca_loc, ca_pushed, loc_idx, chains, auth_seq_ids, dmat, n_iters=15)
     delta_ca = ca_relaxed - ca_loc
 
     if tier == ResolutionTier.R3:
@@ -748,7 +961,7 @@ def _run_dynamic_push_and_rescan(
             ca_r3_open = ca_relaxed.copy()
             for j_idx, li in enumerate(gk_loc):
                 ca_r3_open[li] += (0.55 * float(p_rot[j_idx])) * out_hat[li]
-            ca_r3_open = _covalent_relax_local(ca_loc, ca_r3_open, chains_loc, n_iters=8)
+            ca_r3_open = _covalent_relax_local(ca_loc, ca_r3_open, loc_idx, chains, auth_seq_ids, dmat, n_iters=8)
             sub_open = _make_local_substructure(struct_c, loc_idx, ca_r3_open)
         else:
             sub_open = _make_local_substructure(struct_c, loc_idx, ca_relaxed)
@@ -796,16 +1009,23 @@ def _run_dynamic_push_and_rescan(
     spin_cov = (s_mode.T * probs[None, :]) @ s_mode
     u_w = u_sel * amp_w[:, None, None]
     cov_loc = np.einsum("kl,kid,ljd->ij", spin_cov, u_w, u_w)
-    return loc_idx, delta_a, cov_loc, coh
+    return loc_idx, delta_a, cov_loc, coh, ai1_loaded, n_2q_edges_used, max_deg_used
 
 
-def _predict_ai3_multires_scores(geom: dict[str, Any]) -> np.ndarray:
-    """Run optional Strict-L0 multi-resolution GVP-GNN in float64 (graceful geometric fallback in CI)."""
+def _predict_ai3_multires_scores(geom: dict[str, Any]) -> tuple[np.ndarray, bool]:
+    """Run optional multi-resolution GVP-GNN in float64 with explicit fallback warning and status."""
     ckpt_path = resolve_ai3_checkpoint_path()
     if torch is None or not ckpt_path.is_file():
-        return _blind_crevice_prior(geom)
+        reason = "PyTorch is unavailable" if torch is None else f"checkpoint not found at {ckpt_path}"
+        warnings.warn(
+            f"AI-3 GVP-GNN falling back to geometric crevice prior ({reason}).",
+            UserWarning,
+            stacklevel=2,
+        )
+        return _blind_crevice_prior(geom), False
 
-    key = f"ai3::{ckpt_path}"
+    st = ckpt_path.stat()
+    key = (str(ckpt_path.resolve()), int(st.st_mtime_ns), int(st.st_size))
     if key not in _MODEL_CACHE:
         dev = torch.device("cuda" if torch.cuda.is_available() else "cpu")
         ckpt = torch.load(ckpt_path, map_location=dev, weights_only=True)
@@ -834,11 +1054,11 @@ def _predict_ai3_multires_scores(geom: dict[str, Any]) -> np.ndarray:
         )
         logits = model(feat)
         probs = torch.sigmoid(logits).detach().cpu().numpy().astype(np.float64)
-    return probs
+    return probs, True
 
 
 # ==============================================================================
-# 4. Unified Pipeline & 4 Certified Solvers
+# 4. Unified Pipeline & 7 Certified Solvers
 # ==============================================================================
 
 
@@ -852,44 +1072,36 @@ def _run_pipeline(
     p_steps: int = 12,
 ) -> SolverOutput:
     t0 = time.perf_counter()
+    if len(structure.residues) == 0:
+        raise ValueError("Empty structure: cannot score 0 residues.")
     struct_c, _, inv_order = _canonicalize_structure_r3_safe(structure)
     geom = _extract_canonical_geometry(struct_c)
     n = geom["n"]
     dmat_ca = geom["dmat_ca"]
     residue_keys = [r.key for r in structure.residues]
 
-    if n == 0:
-        return SolverOutput(
-            target_id=structure.pdb_id,
-            residue_keys=[],
-            residue_scores=[],
-            connectivity_matrix=[],
-            metadata=metadata,
-            compute_breakdown={
-                "resolution_tier": geom["tier"].value,
-                "n_residues": 0,
-                "heavy_atom_edge_count": 0,
-                "n_static_pockets": 0,
-                "n_pushed_sites": 0,
-                "max_delta_a_opened": 0.0,
-                "mean_qw_coherence": 0.0,
-            },
-            runtime_sec=0.0,
-        )
-
     static_pockets = extract_watertight_cavities(struct_c)
-    p_mech, cmat_c = _compute_global_mechanical_coupling(geom["ca"], geom["chains"], dmat_ca, static_pockets)
+    p_mech, cmat_c = _compute_global_mechanical_coupling(
+        geom["ca"], geom["chains"], geom["auth_seq_ids"], dmat_ca, static_pockets
+    )
     static_p_scores = np.array(
         [pkt.a_bal * float(p_mech[i]) for i, pkt in enumerate(static_pockets)],
         dtype=np.float64,
     )
     s_stat = project_cavity_scores_sqrt_share(static_pockets, static_p_scores, n)
 
-    p_ai3 = _predict_ai3_multires_scores(geom) if use_ai3 else None
+    if use_ai3:
+        p_ai3, ai3_loaded = _predict_ai3_multires_scores(geom)
+    else:
+        p_ai3, ai3_loaded = None, False
 
     delta_a_all = np.zeros(n, dtype=np.float64)
     n_pushed = 0
     mean_coh = 0.0
+    ai1_loaded_any = False
+    ai1_fallback_any = False
+    max_2q_edges_used = 0
+    max_deg_used = 0
     if quantum_mode is not None:
         if p_ai3 is not None:
             aim_field = p_ai3
@@ -900,7 +1112,7 @@ def _run_pipeline(
         n_pushed = len(centers)
         cohs: list[float] = []
         for cid in centers:
-            loc_idx, delta_a_loc, cov_loc, coh = _run_dynamic_push_and_rescan(
+            loc_idx, delta_a_loc, cov_loc, coh, patch_ai1_loaded, n_edges, m_deg = _run_dynamic_push_and_rescan(
                 struct_c,
                 geom,
                 cid,
@@ -908,7 +1120,15 @@ def _run_pipeline(
                 use_ai1=use_ai1,
                 p_steps=p_steps,
                 push_amp_A=1.65,
+                warn_ai1_fallback=(use_ai1 and not ai1_fallback_any),
             )
+            if use_ai1 and len(loc_idx) >= 6:
+                if patch_ai1_loaded:
+                    ai1_loaded_any = True
+                else:
+                    ai1_fallback_any = True
+            max_2q_edges_used = max(max_2q_edges_used, n_edges)
+            max_deg_used = max(max_deg_used, m_deg)
             cohs.append(coh)
             delta_a_all[loc_idx] = np.maximum(delta_a_all[loc_idx], delta_a_loc * (0.50 + 0.50 * coh))
             c_abs = np.abs(cov_loc)
@@ -952,13 +1172,19 @@ def _run_pipeline(
             "n_pushed_sites": int(n_pushed),
             "max_delta_a_opened": round(float(np.max(delta_a_all)), 4),
             "mean_qw_coherence": round(mean_coh, 4),
+            "max_2q_edges_used": int(max_2q_edges_used),
+            "max_qubit_degree_used": int(max_deg_used),
+            "ai1_checkpoint_loaded": bool(ai1_loaded_any),
+            "ai1_fallback_used": bool(ai1_fallback_any),
+            "ai3_checkpoint_loaded": bool(ai3_loaded),
+            "ai3_fallback_used": bool(use_ai3 and not ai3_loaded),
         },
         runtime_sec=max(0.0, time.perf_counter() - t0),
     )
 
 
 class QuantumCavityBackboneSolver:
-    """Zero-ML dynamic cavity solver with 12-qubit backbone hypercube QW push-open (``H-CQ``)."""
+    """Zero-ML dynamic cavity solver with sparse 2-local 12-qubit backbone QW push-open (``H-CQ``)."""
 
     def __init__(self) -> None:
         self.metadata = SolverMetadata(
@@ -973,7 +1199,7 @@ class QuantumCavityBackboneSolver:
             consumes_canonical_graph=False,
             uses_external_ml=False,
             r3_policy="native_ca",
-            liveness_mode="gpu_simulator",
+            liveness_mode=_default_qw_liveness_mode(),
             invariance_mode="strict_deterministic",
             quantum_execution_mode="statevector",
             coarsening_regime="none",
@@ -984,17 +1210,18 @@ class QuantumCavityBackboneSolver:
             hardware_provenance={
                 "platform": "superconducting",
                 "n_qubits": 12,
-                "n_1q_gates": 720,
+                "n_1q_gates": 588,
                 "n_2q_gates": 576,
-                "depth_2q": 144,
+                "depth_2q": 120,
+                "f_est": 0.1772,
                 "data_loading_2q_gates": 0,
                 "evolution_2q_gates": 576,
-                "gate_basis": ["rz", "sx", "x", "cx"],
+                "gate_basis": ["h", "rz", "rx", "cx"],
                 "opaque_multi_qubit_unitary": False,
-                "compilation_method": "p12_sparse_2body_ising_hypercube_qw",
+                "compilation_method": "p12_deg4_e24_sparse_2local_ising_vizing",
             },
-            hyperparameters={"k_bits": 12, "p_steps": 12, "push_amp_A": 1.65},
-            version="1.0.0",
+            hyperparameters={"k_bits": 12, "p_steps": 12, "max_2q_edges": 24, "max_degree": 4, "push_amp_A": 1.65},
+            version="1.1.0",
         )
 
     def solve(
@@ -1010,7 +1237,7 @@ class QuantumCavityBackboneSolver:
 
 
 class QuantumCavityCoupledSolver:
-    """Zero-ML dynamic cavity solver with 14-qubit mode-gatekeeper coupled QW push-open (``H-CQ``)."""
+    """Zero-ML dynamic cavity solver with sparse 2-local 14-qubit coupled QW push-open (``H-CQ``)."""
 
     def __init__(self) -> None:
         self.metadata = SolverMetadata(
@@ -1025,7 +1252,7 @@ class QuantumCavityCoupledSolver:
             consumes_canonical_graph=False,
             uses_external_ml=False,
             r3_policy="native_ca",
-            liveness_mode="gpu_simulator",
+            liveness_mode=_default_qw_liveness_mode(),
             invariance_mode="strict_deterministic",
             quantum_execution_mode="statevector",
             coarsening_regime="none",
@@ -1036,17 +1263,25 @@ class QuantumCavityCoupledSolver:
             hardware_provenance={
                 "platform": "superconducting",
                 "n_qubits": 14,
-                "n_1q_gates": 1008,
+                "n_1q_gates": 782,
                 "n_2q_gates": 864,
-                "depth_2q": 192,
+                "depth_2q": 168,
+                "f_est": 0.0746,
                 "data_loading_2q_gates": 0,
                 "evolution_2q_gates": 864,
-                "gate_basis": ["rz", "sx", "x", "cx"],
+                "gate_basis": ["h", "rz", "rx", "cx"],
                 "opaque_multi_qubit_unitary": False,
-                "compilation_method": "p12_coupled_mode_gatekeeper_hypercube_qw",
+                "compilation_method": "p12_stein_2local_deg6_e36_coupled_vizing",
             },
-            hyperparameters={"k_mode": 8, "k_rot_max": 6, "p_steps": 12, "push_amp_A": 1.65},
-            version="1.0.0",
+            hyperparameters={
+                "k_mode": 8,
+                "k_rot_max": 6,
+                "p_steps": 12,
+                "max_2q_edges": 36,
+                "max_degree": 6,
+                "push_amp_A": 1.65,
+            },
+            version="1.1.0",
         )
 
     def solve(
@@ -1062,7 +1297,7 @@ class QuantumCavityCoupledSolver:
 
 
 class QuantumCavityAI3CoupledSolver:
-    """Strict-L0 zero-leakage ``H-CDQ`` solver combining GVP-GNN prior with coupled QW push-open."""
+    """L2/L3-clean ``H-CDQ`` solver combining GVP-GNN prior with sparse 2-local 14q coupled QW."""
 
     def __init__(self) -> None:
         self.metadata = SolverMetadata(
@@ -1076,9 +1311,10 @@ class QuantumCavityAI3CoupledSolver:
             uses_custom_graph=True,
             consumes_canonical_graph=False,
             uses_external_ml=True,
-            training_source="AlloBench_StrictL0_ZeroLeakage_MultiRes_R1R2R3",
+            training_source="AlloBench548_L2L3Clean_5merLt0p08_MultiRes_StrictL0PendingAudit",
+            leakage_clean_targets=list(_TIER1_DEV_L2L3_CLEAN_TARGETS),
             r3_policy="native_ca",
-            liveness_mode="gpu_simulator",
+            liveness_mode=_default_qw_liveness_mode(),
             invariance_mode="strict_deterministic",
             quantum_execution_mode="statevector",
             coarsening_regime="none",
@@ -1089,17 +1325,25 @@ class QuantumCavityAI3CoupledSolver:
             hardware_provenance={
                 "platform": "superconducting",
                 "n_qubits": 14,
-                "n_1q_gates": 1008,
+                "n_1q_gates": 782,
                 "n_2q_gates": 864,
-                "depth_2q": 192,
+                "depth_2q": 168,
+                "f_est": 0.0746,
                 "data_loading_2q_gates": 0,
                 "evolution_2q_gates": 864,
-                "gate_basis": ["rz", "sx", "x", "cx"],
+                "gate_basis": ["h", "rz", "rx", "cx"],
                 "opaque_multi_qubit_unitary": False,
-                "compilation_method": "p12_coupled_mode_gatekeeper_hypercube_qw",
+                "compilation_method": "p12_stein_2local_deg6_e36_coupled_vizing",
             },
-            hyperparameters={"k_mode": 8, "k_rot_max": 6, "p_steps": 12, "push_amp_A": 1.65},
-            version="1.0.0",
+            hyperparameters={
+                "k_mode": 8,
+                "k_rot_max": 6,
+                "p_steps": 12,
+                "max_2q_edges": 36,
+                "max_degree": 6,
+                "push_amp_A": 1.65,
+            },
+            version="1.1.0",
         )
 
     def solve(
@@ -1115,7 +1359,7 @@ class QuantumCavityAI3CoupledSolver:
 
 
 class QuantumCavityStaticAI3Solver:
-    """Strict static ablation control (``H-CD``): watertight cavity x Strict-L0 GVP-GNN without push-open."""
+    """Strict static ablation control (``H-CD``): watertight cavity x GVP-GNN without push-open."""
 
     def __init__(self) -> None:
         self.metadata = SolverMetadata(
@@ -1129,15 +1373,16 @@ class QuantumCavityStaticAI3Solver:
             uses_custom_graph=True,
             consumes_canonical_graph=False,
             uses_external_ml=True,
-            training_source="AlloBench_StrictL0_ZeroLeakage_MultiRes_R1R2R3",
+            training_source="AlloBench548_L2L3Clean_5merLt0p08_MultiRes_StrictL0PendingAudit",
+            leakage_clean_targets=list(_TIER1_DEV_L2L3_CLEAN_TARGETS),
             r3_policy="native_ca",
-            liveness_mode="gpu_simulator",
+            liveness_mode="cpu_progress",
             invariance_mode="strict_deterministic",
             hardware_tier="classical_cpu_gpu",
             uses_se3_canonicalization=False,
             raw_native_se3_drift=0.0,
             hyperparameters={"push_amp_A": 0.0},
-            version="1.0.0",
+            version="1.1.0",
         )
 
     def solve(
@@ -1153,7 +1398,7 @@ class QuantumCavityStaticAI3Solver:
 
 
 class QuantumCavityAI1BackboneSolver:
-    """AI-1 unsupervised MPNN Meta-QW optimizing 12-qubit backbone QW at shallow ``p=8`` (``H-CDQ``)."""
+    """AI-1 unsupervised MPNN Meta-QW optimizing sparse 2-local 12q backbone QW at ``p=8`` (``5A_NISQ``)."""
 
     def __init__(self) -> None:
         self.metadata = SolverMetadata(
@@ -1167,9 +1412,10 @@ class QuantumCavityAI1BackboneSolver:
             uses_custom_graph=True,
             consumes_canonical_graph=False,
             uses_external_ml=True,
-            training_source="Unsupervised_Ising_SpinGlass_FreeEnergy_ZeroAllostericLabels",
+            training_source="Unsupervised_Ising_SpinGlass_ZeroAllostericLabels_CorpusAuditPending",
+            leakage_clean_targets=None,
             r3_policy="native_ca",
-            liveness_mode="gpu_simulator",
+            liveness_mode=_default_qw_liveness_mode(),
             invariance_mode="strict_deterministic",
             quantum_execution_mode="statevector",
             coarsening_regime="none",
@@ -1180,17 +1426,25 @@ class QuantumCavityAI1BackboneSolver:
             hardware_provenance={
                 "platform": "superconducting",
                 "n_qubits": 12,
-                "n_1q_gates": 480,
+                "n_1q_gates": 396,
                 "n_2q_gates": 384,
-                "depth_2q": 96,
+                "depth_2q": 80,
+                "f_est": 0.3155,
                 "data_loading_2q_gates": 0,
                 "evolution_2q_gates": 384,
-                "gate_basis": ["rz", "sx", "x", "cx"],
+                "gate_basis": ["h", "rz", "rx", "cx"],
                 "opaque_multi_qubit_unitary": False,
-                "compilation_method": "p8_ai1_mpnn_meta_qw_sparse_2body_ising",
+                "compilation_method": "p8_ai1_mpnn_deg4_e24_sparse_2local_ising_vizing",
             },
-            hyperparameters={"k_bits": 12, "p_steps": 8, "push_amp_A": 1.65, "meta_controller": "mpnn_ai1"},
-            version="1.0.0",
+            hyperparameters={
+                "k_bits": 12,
+                "p_steps": 8,
+                "max_2q_edges": 24,
+                "max_degree": 4,
+                "push_amp_A": 1.65,
+                "meta_controller": "mpnn_ai1",
+            },
+            version="1.1.0",
         )
 
     def solve(
@@ -1208,7 +1462,7 @@ class QuantumCavityAI1BackboneSolver:
 
 
 class QuantumCavityAI1CoupledSolver:
-    """AI-1 unsupervised MPNN Meta-QW optimizing 14-qubit coupled mode-gatekeeper QW at ``p=8`` (``H-CDQ``)."""
+    """AI-1 unsupervised MPNN Meta-QW optimizing sparse 2-local 14q coupled QW at ``p=8`` (``H-CDQ``)."""
 
     def __init__(self) -> None:
         self.metadata = SolverMetadata(
@@ -1222,9 +1476,10 @@ class QuantumCavityAI1CoupledSolver:
             uses_custom_graph=True,
             consumes_canonical_graph=False,
             uses_external_ml=True,
-            training_source="Unsupervised_Ising_SpinGlass_FreeEnergy_ZeroAllostericLabels",
+            training_source="Unsupervised_Ising_SpinGlass_ZeroAllostericLabels_CorpusAuditPending",
+            leakage_clean_targets=None,
             r3_policy="native_ca",
-            liveness_mode="gpu_simulator",
+            liveness_mode=_default_qw_liveness_mode(),
             invariance_mode="strict_deterministic",
             quantum_execution_mode="statevector",
             coarsening_regime="none",
@@ -1235,23 +1490,26 @@ class QuantumCavityAI1CoupledSolver:
             hardware_provenance={
                 "platform": "superconducting",
                 "n_qubits": 14,
-                "n_1q_gates": 672,
+                "n_1q_gates": 526,
                 "n_2q_gates": 576,
-                "depth_2q": 128,
+                "depth_2q": 112,
+                "f_est": 0.1772,
                 "data_loading_2q_gates": 0,
                 "evolution_2q_gates": 576,
-                "gate_basis": ["rz", "sx", "x", "cx"],
+                "gate_basis": ["h", "rz", "rx", "cx"],
                 "opaque_multi_qubit_unitary": False,
-                "compilation_method": "p8_ai1_mpnn_meta_qw_coupled_mode_gatekeeper",
+                "compilation_method": "p8_ai1_mpnn_stein_2local_deg6_e36_coupled_vizing",
             },
             hyperparameters={
                 "k_mode": 8,
                 "k_rot_max": 6,
                 "p_steps": 8,
+                "max_2q_edges": 36,
+                "max_degree": 6,
                 "push_amp_A": 1.65,
                 "meta_controller": "mpnn_ai1",
             },
-            version="1.0.0",
+            version="1.1.0",
         )
 
     def solve(
@@ -1269,7 +1527,7 @@ class QuantumCavityAI1CoupledSolver:
 
 
 class QuantumCavityAI1AI3CoupledSolver:
-    """Combined AI-1 Meta-QW (``p=8``) + Strict-L0 AI-3 GVP-GNN + 14-qubit coupled QW push-open (``H-CDQ``)."""
+    """Combined AI-1 Meta-QW (``p=8``) + AI-3 GVP-GNN + sparse 2-local 14q coupled QW (``H-CDQ``)."""
 
     def __init__(self) -> None:
         self.metadata = SolverMetadata(
@@ -1283,9 +1541,10 @@ class QuantumCavityAI1AI3CoupledSolver:
             uses_custom_graph=True,
             consumes_canonical_graph=False,
             uses_external_ml=True,
-            training_source="AlloBench_StrictL0_MultiRes_Plus_Unsupervised_Ising_AI1",
+            training_source="AlloBench548_L2L3Clean_5merLt0p08_Plus_AI1_CorpusAuditPending",
+            leakage_clean_targets=None,
             r3_policy="native_ca",
-            liveness_mode="gpu_simulator",
+            liveness_mode=_default_qw_liveness_mode(),
             invariance_mode="strict_deterministic",
             quantum_execution_mode="statevector",
             coarsening_regime="none",
@@ -1296,23 +1555,26 @@ class QuantumCavityAI1AI3CoupledSolver:
             hardware_provenance={
                 "platform": "superconducting",
                 "n_qubits": 14,
-                "n_1q_gates": 672,
+                "n_1q_gates": 526,
                 "n_2q_gates": 576,
-                "depth_2q": 128,
+                "depth_2q": 112,
+                "f_est": 0.1772,
                 "data_loading_2q_gates": 0,
                 "evolution_2q_gates": 576,
-                "gate_basis": ["rz", "sx", "x", "cx"],
+                "gate_basis": ["h", "rz", "rx", "cx"],
                 "opaque_multi_qubit_unitary": False,
-                "compilation_method": "p8_ai1_mpnn_meta_qw_coupled_mode_gatekeeper",
+                "compilation_method": "p8_ai1_mpnn_stein_2local_deg6_e36_coupled_vizing",
             },
             hyperparameters={
                 "k_mode": 8,
                 "k_rot_max": 6,
                 "p_steps": 8,
+                "max_2q_edges": 36,
+                "max_degree": 6,
                 "push_amp_A": 1.65,
                 "meta_controller": "mpnn_ai1",
             },
-            version="1.0.0",
+            version="1.1.0",
         )
 
     def solve(

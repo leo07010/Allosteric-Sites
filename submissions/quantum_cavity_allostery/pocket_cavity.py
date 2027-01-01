@@ -2,7 +2,7 @@
 
 Extracts connected concave alpha-sphere pockets directly from the Voronoi/Delaunay dual graph
 (``scipy.spatial.Delaunay.neighbors``) with zero Euclidean clustering radius hyperparameter,
-following the resolution-compensated envelope formulation of ``coherent_damped_allostery``:
+using a resolution-compensated alpha-sphere envelope:
   - Tier R1: sorted heavy atoms, offset 0.0 A;
   - Tier R2: residue C-beta centroids, offset +1.54 A (Csp3-Csp3 single-bond length);
   - Tier R3: strictly C-alpha coordinates, offset +1.54 A (zero heavy-atom or C-beta reads).
@@ -83,7 +83,6 @@ class CavityEntity:
     bar_chi: float
     a_geom: float
     a_bal: float
-    b_unit: np.ndarray
 
 
 def extract_watertight_cavities(structure: CleanedStructure) -> list[CavityEntity]:
@@ -144,13 +143,15 @@ def extract_watertight_cavities(structure: CleanedStructure) -> list[CavityEntit
     if n_simp == 0:
         return []
 
-    pts_simp = pts_c[simplices]
+    in_bounds = np.all((simplices >= 0) & (simplices < pts_c.shape[0]), axis=1)
+    simplices_safe = np.clip(simplices, 0, pts_c.shape[0] - 1)
+    pts_simp = pts_c[simplices_safe]
     p0 = pts_simp[:, 0, :]
     edges = pts_simp[:, 1:, :] - p0[:, None, :]
     rhs = 0.5 * np.sum(edges * edges, axis=2)
     max_len = np.max(np.linalg.norm(edges, axis=2), axis=1)
     det = np.linalg.det(edges)
-    valid_det = (max_len > 1e-9) & (np.abs(det) > 1e-9 * (max_len**3))
+    valid_det = in_bounds & (max_len > 1e-9) & (np.abs(det) > 1e-9 * (max_len**3))
 
     radii = np.full(n_simp, np.nan, dtype=np.float64)
     centers = np.zeros((n_simp, 3), dtype=np.float64)
@@ -230,27 +231,17 @@ def extract_watertight_cavities(structure: CleanedStructure) -> list[CavityEntit
             continue
         bar_chi = float(np.sum(v_sub * chi_sub) / v_tot)
 
-        b_raw = np.zeros(3 * n, dtype=np.float64)
         res_vol: dict[int, float] = {}
         for s_id in s_ids.tolist():
             lin = lining_map[s_id]
             vt = float(vol_tet[s_id])
-            vecs_l = ca_c[lin] - centers[s_id]
-            norms_l = np.maximum(np.linalg.norm(vecs_l, axis=1), 1e-9)
-            ehat = vecs_l / norms_l[:, None]
-            bv = (ehat - np.mean(ehat, axis=0, keepdims=True)) / float(len(lin))
             v_sh = vt / float(len(lin))
-            for l_pos, r_i in enumerate(lin):
-                base = 3 * r_i
-                b_raw[base : base + 3] += vt * bv[l_pos]
+            for r_i in lin:
                 res_vol[r_i] = res_vol.get(r_i, 0.0) + v_sh
 
         lining_tuple = tuple(sorted(res_vol.keys()))
         if len(lining_tuple) < 2:
             continue
-
-        b_norm = float(np.linalg.norm(b_raw))
-        b_unit = (b_raw / b_norm) if b_norm > 1e-12 else np.zeros(3 * n, dtype=np.float64)
 
         lin_arr = np.asarray(lining_tuple, dtype=np.int64)
         mean_desolv = float(np.mean(woct_kt[lin_arr]))
@@ -266,7 +257,6 @@ def extract_watertight_cavities(structure: CleanedStructure) -> list[CavityEntit
                 bar_chi=bar_chi,
                 a_geom=a_geom,
                 a_bal=a_bal,
-                b_unit=b_unit,
             )
         )
 

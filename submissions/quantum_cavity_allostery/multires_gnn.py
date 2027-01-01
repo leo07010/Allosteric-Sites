@@ -14,10 +14,19 @@ to a deterministic SE(3)-invariant geometric crevice prior.
 from __future__ import annotations
 
 import os
+import sys
 from pathlib import Path
 from typing import Any
 
 import numpy as np
+
+if not __package__:
+    _sub_root = str(Path(__file__).resolve().parent.parent)
+    if _sub_root not in sys.path:
+        sys.path.insert(0, _sub_root)
+    from quantum_cavity_allostery.pocket_cavity import normalize_aa3
+else:
+    from .pocket_cavity import normalize_aa3
 
 try:
     import torch
@@ -142,9 +151,10 @@ def extract_multires_blind_features(
     if n == 0:
         raise ValueError("Empty residue coordinates.")
 
-    aa_idx = np.array([AA3_TO_IDX.get(r.strip().upper(), 20) for r in res_names], dtype=np.int64)
+    norm_names = [normalize_aa3(r) for r in res_names]
+    aa_idx = np.array([AA3_TO_IDX.get(r, 20) for r in norm_names], dtype=np.int64)
     aa_props = np.array(
-        [AA_PHYS_TABLE.get(r.strip().upper(), (0.0, 0.0, 0.0, 0.0, 0.5, 0.4)) for r in res_names],
+        [AA_PHYS_TABLE.get(r, (0.0, 0.0, 0.0, 0.0, 0.5, 0.4)) for r in norm_names],
         dtype=np.float64,
     )
 
