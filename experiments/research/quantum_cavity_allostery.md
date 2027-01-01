@@ -107,7 +107,45 @@ To test whether low-order parity-compressed Walsh surrogates (`AlloWalk-CUDA-Q` 
 
 ---
 
-## 5. Honest Scientific Limitations, Hardware Compilation Roadmap & Next Gates
+## 5. Mathematical Derivation (`Q1` / `Q2`), IonQ & IBM Hardware Decomposition, and Pharmacological Output Analysis
+
+### 5.1 Rigorous Pauli-`Z` Formulation of `Q1` (`12q`) & `Q2` (`14q`)
+
+On a local patch of $m \le 64$ residues around candidate cavity center $c$ (core $\mathcal{C}: d_{ci} \le 9.5\text{ Å}$, flank $\mathcal{F} = \{1,\dots,m\}\setminus\mathcal{C}$), the smooth Hinsen + 1–2/1–3 covalent ANM Hessian $\mathbf{H}_{3D} \succeq 0$ has exact 6-dimensional rigid-body kernel. Filtering $\lambda_\alpha > 10^{-5}$ yields strictly $SE(3)$-equivariant internal modes $\mathbf{u}_{k,i}$ and $SE(3)$-invariant outward projections $p_{k,i} = a_k \langle \mathbf{u}_{k,i}, \hat{\mathbf{o}}_i \rangle$, outward gains $m_k = \sum_{i\in\mathcal{C}} p_{k,i} \ge 0$, and symmetric flank-conflict couplings $g_{kl} = (1-\delta_{kl}) a_k a_l \sum_{i\in\mathcal{F}} \langle \mathbf{u}_{k,i}, \mathbf{u}_{l,i} \rangle$.
+
+Mapping computational basis states $|x\rangle$ ($Z_b|x\rangle = (-1)^{x_b}|x\rangle$) via $\hat{s}_k = 2\hat{x}_k - I = -Z_k$ and $\hat{b}_j = \hat{x}_{8+j} = (I - Z_{8+j})/2$ gives the exact algebraic identities $\hat{s}_k\hat{s}_l = Z_k Z_l$, $\hat{b}_j\hat{s}_k = -\tfrac{1}{2}Z_k + \tfrac{1}{2}Z_k Z_{8+j}$, and $\hat{b}_a\hat{b}_c = \tfrac{1}{4}(I - Z_{8+a} - Z_{8+c} + Z_{8+a}Z_{8+c})$:
+
+- **`Q1` (`12q` Backbone — Exact 2-Local Ising, `0` Ancillas):** Using $g_{kl} = g_{lk}$ and $g_{kk} = 0$, the double sum carries factor $2 \times 0.35 = 0.70$, yielding zero constant shift ($c_0^{\text{Q1}} = 0$) and strictly 2-local interactions:
+  $$H_{\text{Q1}} = \sum_{k=0}^{11} m_k Z_k + \sum_{0 \le k < l \le 11} (0.70\, g_{kl}) Z_k Z_l$$
+- **`Q2` (`14q` Coupled) — Exact 8-Body Walsh Analysis vs. Stein-Lemma 2-Local Linearization:**
+  - In the certified statevector reference, $\tanh(\text{syn}_j(s))$ ($\text{syn}_j(s) = \sum_{k=0}^7 p_{k,l_j} s_k$) is strictly odd, so its Walsh expansion vanishes for all even $|S|$ (including $|S|=8$) and retains $\sum_{r\in\{1,3,5,7\}}\binom{8}{r} = 128$ odd-order terms; multiplying by $\hat{b}_j = (I - Z_{8+j})/2$ generates $256$ diagonal Pauli strings per gatekeeper (`1,536` terms across `6` gatekeepers, maximum weight `7 + 1 = 8-body`).
+  - Applying Stein's Lemma ($\mathbb{E}[Y_j \tanh(Y_j)]/\sigma_j^2 = \mathbb{E}[\operatorname{sech}^2(Y_j)] \approx (1+\sigma_j^2)^{-1/2}$ where $\sigma_j^2 = \sum_{k=0}^7 p_{k,l_j}^2$) yields the zero-ancilla 2-local compiler Hamiltonian $H_{\text{Q2}}^{\text{2-local}}$ with five closed-form coefficient groups ($c_0^{\text{Q2}} = -0.08 K_{\text{rot}} + 0.075|\mathcal{E}_{\text{clash}}|$):
+    - $h_k^{\text{mode}} = m_k + 0.325\sum_j \alpha_j p_{k,l_j}$, $\quad h_j^{\text{rot}} = 0.08 - 0.075\,\deg_{\text{clash}}(j)$,
+    - $J_{kl}^{\text{mm}} = 0.70\,g_{kl}$, $\quad J_{k,j}^{\text{mr}} = -0.325\,\alpha_j p_{k,l_j}$, $\quad J_{ac}^{\text{rr}} = +0.075\,\mathbb{1}[d_{l_a,l_c} < 6.8\text{ Å}]$.
+- **Pauli-Orthogonality Standardization & Exact FWHT Unitary Equivalence:** By $2^{-K}\operatorname{Tr}(Z_S Z_T) = \delta_{S,T}$, the exact energy mean and standard deviation require only $O(K^2)$ arithmetic ($\mu_E = c_0$, $\sigma_E = \sqrt{\sum_i h_i^2 + \sum_{i<j} J_{ij}^2}$, avoiding $2^K$ enumeration). The code's FWHT mixer is unitarily identical to depth-1 single-qubit rotations $U_M(\beta_t) = H^{\otimes K} e^{+i\beta_t\sum_b Z_b} H^{\otimes K} = \bigotimes_b R_X(-2\beta_t)$, and the phase operator $U_C(\gamma_t) = e^{-i\gamma_t \tilde{H}_C}$ incurs **zero Trotter error** because all $Z_i, Z_i Z_j$ pairwise commute.
+
+### 5.2 Circuit Depth Decomposition & Error Handling Across IonQ and IBM Quantum
+
+| Hardware / Compilation Stage | `Q1` (`12q`) `depth_2q` (`N_2q`) | `Q2` (`14q`, 2-local) `depth_2q` (`N_2q`) | Est. Raw Fidelity (`p_2q=0.003`) | Recommended Error Strategy |
+| :--- | :-: | :-: | :-: | :--- |
+| Generic CX basis (`p=12`, sparse) | `144` (`576` CX) | `192` (`864` CX) | `17.7%` / `7.5%` | `5A_Mid_NISQ` (requires ZNE / AI-1) |
+| Generic CX basis + `AI-1` (`p=8`) | **`96`** (`384` CX, **`5A_NISQ`**) | `128` (`576` CX) | **`31.5%`** / `17.7%` | Passes `5A_NISQ` on `Q1` |
+| **IonQ** native `RZZ(θ)` + `AI-1` (`p=8`) | **`48`** (`192` `RZZ`) | `64` (`288` `RZZ`) | **`56.2%`** / `42.1%` | **Iceberg QED `[[k+2,k,2]]`** (`14q`/`16q`) + Debiasing |
+| **IonQ** native `RZZ(θ)` + `ma-AI-1` (`p=4`) | **`16`** (`80` `RZZ`) | **`20`** (`96` `RZZ`) | **`78.6%`** / **`74.9%`** | Iceberg `[[14,12,2]]` / `[[16,14,2]]` (5–10x lower logical error) |
+| **IBM Heron r2** native `RZZ(θ)` + HH routing (`p=4`) | **`24–40`** | **`32–52`** (`<=22` if `8q+6q` cut) | `~68%` (before QEM) | **XY4 DD + TREX/M3 + Pauli Twirling + ZNE** + 4–6x spatial batching |
+
+### 5.3 Quantum Coherent Ensemble Output vs. Classical Point Output & Pharmacological Value
+
+1. **Coherent Soft Ensemble vs. Hard Single-State Output:** Unlike static geometric scans or single-bitstring `Argmin` solvers (hard $\pm 1$ push, rank-1 outer product $s^*(s^*)^\top$), `QCA` reads polynomial $Z$-basis observables ($\bar{s}_k = -\langle Z_k\rangle \in [-1,1]$, $\bar{b}_j = (1-\langle Z_{8+j}\rangle)/2$, $\text{Cov}_{kl} = \langle Z_k Z_l\rangle$) without $2^K$ tomography. Frustrated conflicting modes automatically damp ($|\bar{s}_k| \ll 1$) while consensus opening modes amplify, reducing artifactual cleft tearing under low-resolution `R3` (`85.2%` retention).
+2. **Biological & Pharmacological Significance:**
+   - **Conformational Selection Alignment:** The low-energy wave ensemble $P_{\text{QW}}(x)$ directly mirrors physiological conformational ensembles rather than a single frozen apo snapshot.
+   - **Quantitative Cryptic Druggability:** Post-relaxation watertight cavity gain ($\Delta A_i^{\text{opened}}$, verified `+195.9–198.5 A^3` mean opened volume on `K = 16` real proteins) weighted by Wimley–Creamer–White interfacial free energy ($A_{\text{bal}}$) separates hydrophobic druggable cryptic pockets from hydrophilic artifacts.
+   - **Gatekeeper-Guided Medicinal Chemistry (`Q2`):** High gatekeeper clearance probabilities $\bar{b}_j$ directly nominate bulky blocking side chains (e.g., Trp/Tyr/Phe) for wedge-group elaboration to extend drug residence time ($1/k_{\text{off}}$).
+   - **Full-Rank Mechanical Communication (`Cov_kl -> C_ij`):** Back-projected 2-body spin covariance provides an $SE(3)$-invariant $N \times N$ mechanical coupling network highlighting allosteric transmission hubs (relevant to PAM/NAM directionality and distal kinase resistance mutations).
+
+---
+
+## 6. Honest Scientific Limitations, Hardware Compilation Roadmap & Next Gates
 
 1. **Rigid-Negative Specificity Gap (`aux_rigid_negatives`, `n = 11`):** Because rigid non-allosteric proteins also possess static geometric surface cavities, `QCA` currently yields `Z_res = 0.394–0.428` (`FAR_Z = 45.5%–72.7%`), well below `sqa_q4_dirac_blind` (`Z_res = 0.697`, `FAR_Z = 9.1%`) and `sqa_hinge_global` (`Z_res = 0.744`). Combining `QCA`'s resolution-native watertight cavity + push-open with a rigid-body-projected hinge/Dirac–Hodge specificity gate (inspired by [sheaf_quantum_allostery.md](sheaf_quantum_allostery.md)) is the #1 Stage 3 priority before any promotion into `src/allostery/`.
 2. **Small-`K` Classical Equivalence & Modest Marginal Push-Open Effect Size:** At `K = 12`, classical Gibbs/Beam match the `12q` QW push-open selector, and the 27-target paired push-open lift against `qca_static_ai3` (`R1 +0.0024`–`+0.0027`, Cryptic `+0.0058`–`+0.0070`, Half-Open `+0.0071`) does not yet reach standalone statistical significance ($p = 0.551$).
